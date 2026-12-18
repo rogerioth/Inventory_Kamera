@@ -13,7 +13,7 @@ How to build Inventory Kamera from source and work on it comfortably.
 
 ## Building
 
-Clone, then either:
+Clone, then pick one of these:
 
 - Open `InventoryKamera.sln` in Visual Studio, restore happens automatically, press `F5`; or
 - Command line:
@@ -24,6 +24,20 @@ Clone, then either:
   ```
 
   (`msbuild` from a *Developer Command Prompt for VS 2022*.)
+- Build and start the application project in one step:
+
+  ```powershell
+  .\scripts\run.ps1                        # Debug x64
+  .\scripts\run.ps1 -Configuration Release
+  ```
+
+  [`scripts/run.ps1`](../scripts/run.ps1) finds MSBuild through vswhere or on `PATH`,
+  restores and builds `InventoryKamera.csproj`, and starts the app from its output
+  folder (`bin\x64\<Configuration>`; `bin\<Configuration>` for `-Platform AnyCPU`).
+  It builds the project rather than the solution, so the installer project is not
+  needed. `-Rebuild` discards the previous intermediate output. An instance already
+  running from the same output folder blocks the build: close it, or pass
+  `-CloseRunning` to let the script stop it first.
 
 The first run of the built app generates `inventorylists/` by pulling game data from
 [animegamedata2](https://gitlab.com/Dimbreath/animegamedata2) — an internet connection is required
