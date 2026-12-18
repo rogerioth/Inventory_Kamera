@@ -18,8 +18,9 @@ The first token-backed PR analysis also passed its quality gate and published
 
 1. Restores and rebuilds the application project for Debug `AnyCPU`, then Debug
    `x64`. These builds run sequentially because their intermediate output is shared.
-2. Runs the default achievement, character-navigation, artifact-database, and
-   material-quantity harnesses against the x64 output: **27 grouped checks**.
+2. Runs the default achievement, character-navigation, artifact-database,
+   material-quantity, and lookup-update harnesses against the x64 output: **30 grouped
+   checks**.
 
 Checkout explicitly uses `method: full`. CircleCI's default blobless checkout
 can omit historical file contents needed by Sonar's Git blame reader, causing
@@ -38,12 +39,14 @@ Run the same baseline from the repository root:
 ```
 
 No app or live game opens. The default checks use synthetic data and injected
-navigation; the blank-frame guard also exercises native
-OCR. They do not download game data or need a private lookup cache.
+navigation; the blank-frame guard also exercises native OCR, and the lookup-update
+checks feed synthetic upstream documents to the production updater. They do not
+download game data or need a private lookup cache.
 
 Screenshot replays remain optional local checks because their captures and
 catalogs are not committed. Traveler checks are also excluded from this baseline:
-they require a saved game-data source directory. See [Development](development.md)
+they require a saved game-data source directory, as do the saved-dump replays of
+the lookup-update harness. See [Development](development.md)
 for the individual harness options.
 
 ## CircleCI project settings and budget
@@ -92,7 +95,7 @@ Sonar token through the account's security settings and replace its CircleCI
 value; never put it in repository files or badge URLs.
 
 The harness results are **not coverage measurements**. No coverage report is
-currently generated or imported; coverage must not be inferred from the 27
+currently generated or imported; coverage must not be inferred from the 30
 checks or filled with invented values.
 
 The project is assigned **Inventory Kamera - new code**, a project-specific copy

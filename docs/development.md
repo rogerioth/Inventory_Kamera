@@ -13,7 +13,7 @@ How to build Inventory Kamera from source and work on it comfortably.
 
 ## Building
 
-Clone, then either:
+Clone, then pick one of these:
 
 - Open `InventoryKamera.sln` in Visual Studio, restore happens automatically, press `F5`; or
 - Command line:
@@ -24,6 +24,20 @@ Clone, then either:
   ```
 
   (`msbuild` from a *Developer Command Prompt for VS 2022*.)
+- Build and start the application project in one step:
+
+  ```powershell
+  .\scripts\run.ps1                        # Debug x64
+  .\scripts\run.ps1 -Configuration Release
+  ```
+
+  [`scripts/run.ps1`](../scripts/run.ps1) finds MSBuild through vswhere or on `PATH`,
+  restores and builds `InventoryKamera.csproj`, and starts the app from its output
+  folder (`bin\x64\<Configuration>`; `bin\<Configuration>` for `-Platform AnyCPU`).
+  It builds the project rather than the solution, so the installer project is not
+  needed. `-Rebuild` discards the previous intermediate output. An instance already
+  running from the same output folder blocks the build: close it, or pass
+  `-CloseRunning` to let the script stop it first.
 
 The first run of the built app generates `inventorylists/` by pulling game data from
 [animegamedata2](https://gitlab.com/Dimbreath/animegamedata2) — an internet connection is required
@@ -32,10 +46,10 @@ and the first text-map download is tens of megabytes.
 ## Continuous integration
 
 Run `.\tests\run-ci.ps1` from the repository root to rebuild Debug `AnyCPU` and
-`x64` sequentially and run the four default offline harnesses. This builds the
+`x64` sequentially and run the five default offline harnesses. This builds the
 application project without the installer and sends no input to the game.
 See [Continuous integration](continuous-integration.md) for service configuration,
-the 27 grouped checks, local-only replays, and Sonar analysis limits.
+the 30 grouped checks, local-only replays, and Sonar analysis limits.
 
 ## Running a scan while debugging
 
@@ -87,10 +101,30 @@ The artifact lookup regression harness runs without game input:
 ```
 
 It verifies complete set generation, the one-piece Prayer sets, and rejection
-of missing or ambiguous source data. Optional `-SourceDirectory` and
-`-CaptureDirectory` arguments replay saved 7.1 source files and the failed
+of missing or ambiguous source data. Optional `-SourceDirectory` replays a saved
+7.3 source dump (65 sets, 309 pieces); `-CaptureDirectory` replays the failed
 artifact-name captures numbered 246–257. The harness builds a temporary lookup
 in memory and leaves the application's cache and saved screenshots unchanged.
+
+The lookup updater regression harness runs without network access or game input:
+
+```powershell
+.\tests\run-lookup-update-tests.ps1
+```
+
+Its default checks feed synthetic upstream documents to the production updater and
+verify that a lookup directory keeps every table inside it, that empty documents never
+publish tables or advance `version.txt`, and that an interrupted download leaves existing
+tables and the version untouched. Pass `-SourceDirectory <saved dump directory>` to replay
+a saved 7.3 dump: the updater must generate Anastasya and Danica with their elements,
+weapon types and constellations, the 7.3 weapons and the Epochal Advent and Empyrean
+Sojourn sets, the constellation orders must match the talents upstream names, the startup
+repair must restore removed sets, and the scanner must recognize the generated entries
+(character headers, equipped-character names, artifact names and model validation). Add
+`-PreviousSourceDirectory <older dump>` and `-PreviousVersion` to generate from the older
+dump first and verify that the incremental update keeps every existing entry. A dump may
+keep upstream's `ExcelBinOutput/` and `TextMap/` folders or be a flat directory, and its
+replays are local-only like the other saved sources.
 
 During scans, every misread item is dumped with its screenshots into
 `logging/<weapons|artifacts|characters|materials>/`. These folders are the first place to look when
