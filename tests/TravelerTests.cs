@@ -39,7 +39,9 @@ internal static class TravelerTests
             Console.WriteLine("PASS seven Traveler elements, Cryo C3/C5 and source-order independence");
 
             var processor = application.GetType("InventoryKamera.GenshinProcesor", true);
-            var characters = (Dictionary<string, JObject>)processor.GetField("Characters", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+            // The catalogs are static properties and Character's setters are internal, so both
+            // lookups must include non-public members.
+            var characters = (Dictionary<string, JObject>)processor.GetProperty("Characters", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
             characters["traveler"] = traveler;
             processor.GetMethod("UpdateCharacterName", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, new object[] { "Traveler", "Layca" });
             var valid = processor.GetMethod("IsValidCharacter", BindingFlags.NonPublic | BindingFlags.Static);
@@ -53,8 +55,9 @@ internal static class TravelerTests
             Check(!(bool)matches.Invoke(null, new object[] { "TravelerCryo", "Pyro" }), "GOOD element suffix must match the observed element.");
             var character = application.GetType("InventoryKamera.Character", true);
             object model = Activator.CreateInstance(character);
-            character.GetProperty("NameGOOD").SetValue(model, "Traveler");
-            character.GetProperty("Element").SetValue(model, "Cryo");
+            const BindingFlags writable = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            character.GetProperty("NameGOOD", writable).SetValue(model, "Traveler");
+            character.GetProperty("Element", writable).SetValue(model, "Cryo");
             Check((bool)character.GetMethod("HasValidElement").Invoke(model, null), "Cryo Traveler model validation must succeed.");
             Check((string)JObject.Parse(JsonConvert.SerializeObject(model))["key"] == "TravelerCryo", "GOOD export must use TravelerCryo.");
             Console.WriteLine("PASS custom Traveler alias, element validation and TravelerCryo export");

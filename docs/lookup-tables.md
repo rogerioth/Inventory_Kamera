@@ -68,14 +68,15 @@ the C3 upgrade target differs by element:
 ```json
 "traveler": {
   "GOOD": "Traveler",
-  "Element": ["electro", "pyro", "dendro", "geo", "hydro", "anemo"],
+  "Element": ["electro", "pyro", "dendro", "geo", "hydro", "anemo", "cryo"],
   "ConstellationOrder": {
     "electro": ["burst", "skill"],
     "pyro": ["skill", "burst"],
     "dendro": ["skill", "burst"],
     "geo": ["burst", "skill"],
     "hydro": ["skill", "burst"],
-    "anemo": ["burst", "skill"]
+    "anemo": ["burst", "skill"],
+    "cryo": ["burst", "skill"]
   },
   "WeaponType": 0
 }

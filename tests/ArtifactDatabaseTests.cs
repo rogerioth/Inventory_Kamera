@@ -36,7 +36,7 @@ namespace InventoryKamera.Tests
             Run("Disabled sets do not require names or pieces", DisabledSets);
             Run("Incomplete or ambiguous sets reject the entire generation", InvalidSources);
             if (sourceDirectory != null)
-                Run("Saved 7.1 sources and optional artifact-name capture replay", () => SourceReplay(sourceDirectory, captureDirectory));
+                Run("Saved 7.3 sources and optional artifact-name capture replay", () => SourceReplay(sourceDirectory, captureDirectory));
             Console.WriteLine("Artifact database regressions: {0} passed, {1} failed.", passed, failed);
             return failed == 0 ? 0 : 1;
         }
@@ -154,15 +154,22 @@ namespace InventoryKamera.Tests
             var text = JObject.Parse(File.ReadAllText(Path.Combine(sourceDirectory, "TextMap_MediumEN.json")))
                 .Properties().ToDictionary(property => property.Name, property => (string)property.Value);
             JObject lookup = DatabaseManager.BuildArtifactLookup(sets, affixes, pieces, text);
-            Equal(63, lookup.Count, "Saved source enabled set count");
-            Equal(299, lookup.Properties().Sum(property => ((JObject)property.Value["artifacts"]).Count), "Saved source piece coverage");
+            Equal(65, lookup.Count, "Saved source enabled set count");
+            Equal(309, lookup.Properties().Sum(property => ((JObject)property.Value["artifacts"]).Count), "Saved source piece coverage");
             AssertSet(lookup, "scarletproof", "ScarletProof", "Scarlet Proof",
                 "Honor to Your Devotion", "Glory to Your Legacy", "Time Gifted Unto You",
                 "Chalice of Your Blood and Sorrow", "Testament to Your Faith");
             AssertSet(lookup, "heartofthefurnace", "HeartOfTheFurnace", "Heart of the Furnace",
                 "Foundryman's Conjecture", "Foundryman's Observation", "Foundryman's Calculus",
                 "Foundryman's Magnanimity", "Foundryman's Legacy");
-            Console.WriteLine("Saved source coverage: {0} enabled sets, {1} pieces, both new sets complete.", lookup.Count,
+            // Released in 7.3 together with Anastasya and Danica.
+            AssertSet(lookup, "epochaladvent", "EpochalAdvent", "Epochal Advent",
+                "Blossom of Grace", "Pinion of Ordained Duty", "Sundial of the Everfaithful",
+                "Chalice of Steadfastness", "Crown of Righteousness");
+            AssertSet(lookup, "empyreansojourn", "EmpyreanSojourn", "Empyrean Sojourn",
+                "Blossom of the Ephemeral Dawn", "Plume of the Crystal Rill", "Sundial of the Lingering Hours",
+                "Goblet of Vernal Splendor", "Circlet of the Sunlit Firmament");
+            Console.WriteLine("Saved source coverage: {0} enabled sets, {1} pieces, the 7.1 and 7.3 sets complete.", lookup.Count,
                 lookup.Properties().Sum(property => ((JObject)property.Value["artifacts"]).Count));
             if (captureDirectory != null) ReplayNames(lookup, captureDirectory);
         }
