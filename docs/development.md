@@ -49,7 +49,7 @@ Run `.\tests\run-ci.ps1` from the repository root to rebuild Debug `AnyCPU` and
 `x64` sequentially and run the five default offline harnesses. This builds the
 application project without the installer and sends no input to the game.
 See [Continuous integration](continuous-integration.md) for service configuration,
-the 30 grouped checks, local-only replays, and Sonar analysis limits.
+the 33 grouped checks, local-only replays, and Sonar analysis limits.
 
 ## Running a scan while debugging
 
@@ -192,6 +192,17 @@ causes no roster movement; an unverified recovery still stops input.
 Constellation recognition uses the selected sidebar control and repeated ring
 edges, including colored glowing medallions. It does not depend on their titles
 or require every active ring to be white.
+Tests for white read each channel against the UI white of the same frame. The
+recognizer takes that white from the brightest text of the Mora counter and the
+three selectable sidebar tabs, and trusts a tint only when equally bright text
+agrees on it. Neutral captures keep the raw channel thresholds, so a normal
+display is unaffected. A display tint (night light, a blue-light filter, HDR
+output) scales every channel of the UI's white; issue #48 rendered it as
+(255,218,181), which hid each Constellation page below six activated rings and
+would have read every Activate button as absent. The selected tab, lock and ring
+tests, the white HUD text masks and the Activate button that ends the
+constellation count now follow the frame's white. Evidence logs report
+`display white=(r,g,b)` when a tint is applied.
 After three ordinary verification captures miss, the remaining bounded captures
 can use a more tolerant detector for the expected character pane or overlay.
 It requires two of three fresh frames to agree on the exact state, supported
@@ -247,6 +258,10 @@ also reuses one OCR engine for character, numeric and achievement reads, checks
 the character identity again, and verifies settings restoration on exceptions.
 This replay needs the saved character/achievement catalogs and achievement page
 alongside the failure captures; it opens no app and sends no game input.
+`-WhiteCaptureDirectory` replays saved character frames against a warm display
+tint; every frame must keep its screen identity, directly or through the
+tolerant second pass the controller uses. A capture that already carries a tint
+is reported with the white it was read against.
 
 ## Where to make common changes
 

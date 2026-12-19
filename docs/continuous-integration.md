@@ -19,7 +19,7 @@ The first token-backed PR analysis also passed its quality gate and published
 1. Restores and rebuilds the application project for Debug `AnyCPU`, then Debug
    `x64`. These builds run sequentially because their intermediate output is shared.
 2. Runs the default achievement, character-navigation, artifact-database,
-   material-quantity, and lookup-update harnesses against the x64 output: **30 grouped
+   material-quantity, and lookup-update harnesses against the x64 output: **33 grouped
    checks**.
 
 Checkout explicitly uses `method: full`. CircleCI's default blobless checkout
@@ -39,9 +39,10 @@ Run the same baseline from the repository root:
 ```
 
 No app or live game opens. The default checks use synthetic data and injected
-navigation; the blank-frame guard also exercises native OCR, and the lookup-update
-checks feed synthetic upstream documents to the production updater. They do not
-download game data or need a private lookup cache.
+navigation; the blank-frame guard also exercises native OCR, a printed
+constellation page is read with neutral and warm-tinted white, and the
+lookup-update checks feed synthetic upstream documents to the production
+updater. They do not download game data or need a private lookup cache.
 
 Screenshot replays remain optional local checks because their captures and
 catalogs are not committed. Traveler checks are also excluded from this baseline:
@@ -95,7 +96,7 @@ Sonar token through the account's security settings and replace its CircleCI
 value; never put it in repository files or badge URLs.
 
 The harness results are **not coverage measurements**. No coverage report is
-currently generated or imported; coverage must not be inferred from the 30
+currently generated or imported; coverage must not be inferred from the 33
 checks or filled with invented values.
 
 The project is assigned **Inventory Kamera - new code**, a project-specific copy

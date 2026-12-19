@@ -29,10 +29,66 @@ namespace InventoryKamera
         internal Rectangle? CharacterTileBounds { get; set; }
         internal int FrameWidth { get; set; }
         internal int FrameHeight { get; set; }
+        /// <summary>The UI white of the recognized frame; white tests read their levels against it.</summary>
+        internal UiWhite White { get; set; } = UiWhite.Neutral;
         internal bool IsCharacterMenu => State == CharacterScreenState.CharacterMenu ||
             State == CharacterScreenState.Attributes || State == CharacterScreenState.Constellation ||
             State == CharacterScreenState.ConstellationDetails || State == CharacterScreenState.Talents ||
             State == CharacterScreenState.TalentDetails;
+    }
+
+    /// <summary>
+    /// The white of the game UI as one captured frame shows it. A display tint
+    /// (night light, a blue-light filter, HDR output) scales the colour channels
+    /// of every white element by the same factors, so tests for white compare each
+    /// channel with this white instead of assuming neutral 255 (issue #48).
+    /// </summary>
+    internal struct UiWhite
+    {
+        internal static readonly UiWhite Neutral = new UiWhite(255, 255, 255);
+
+        internal readonly int RedWhite;
+        internal readonly int GreenWhite;
+        internal readonly int BlueWhite;
+
+        internal UiWhite(int red, int green, int blue)
+        {
+            RedWhite = red;
+            GreenWhite = green;
+            BlueWhite = blue;
+        }
+
+        internal bool IsTinted => RedWhite != GreenWhite || GreenWhite != BlueWhite;
+
+        /// <summary>Lowest channel level with this white mapped to 255; the raw minimum when white is neutral.</summary>
+        internal int Minimum(Color color)
+        {
+            return Math.Min(Scale(color.R, RedWhite), Math.Min(Scale(color.G, GreenWhite), Scale(color.B, BlueWhite)));
+        }
+
+        /// <summary>Highest channel level with this white mapped to 255; the raw maximum when white is neutral.</summary>
+        internal int Maximum(Color color)
+        {
+            return Math.Max(Scale(color.R, RedWhite), Math.Max(Scale(color.G, GreenWhite), Scale(color.B, BlueWhite)));
+        }
+
+        /// <summary>Lowest channel level of an average colour, for region statistics.</summary>
+        internal double Level(double red, double green, double blue)
+        {
+            return Math.Min(Scale(red, RedWhite), Math.Min(Scale(green, GreenWhite), Scale(blue, BlueWhite)));
+        }
+
+        public override string ToString() => "(" + RedWhite + "," + GreenWhite + "," + BlueWhite + ")";
+
+        private static int Scale(int value, int white)
+        {
+            return white <= 0 || value >= white ? 255 : Math.Min(255, (value * 255 + white / 2) / white);
+        }
+
+        private static double Scale(double value, double white)
+        {
+            return white <= 0 || value >= white ? 255 : Math.Min(255, value * 255 / white);
+        }
     }
 
     // Screen identity comes from menu controls, never a catalog character name.
@@ -71,7 +127,10 @@ namespace InventoryKamera
                 return result;
             }
             var geometry = new Geometry(frame);
+            result.White = geometry.White;
             var evidence = new List<string>();
+            if (geometry.White.IsTinted)
+                evidence.Add("display white=" + geometry.White + "; white levels are read against it");
             try
             {
                 HudProbe hud = ProbeGameplayHud(frame, geometry, evidence);
@@ -251,7 +310,7 @@ namespace InventoryKamera
             // Read the HP line separately and corroborate it with controls
             // that belong to the live HUD, rather than world colors alone.
             Rectangle healthText = geometry.BottomRect(790, 80, 335, 25);
-            string hp = ReadWhiteHudText(frame, healthText);
+            string hp = ReadWhiteHudText(frame, geometry, healthText);
             bool healthFraction = HasHealthFraction(hp);
             if (!healthFraction)
             {
@@ -299,11 +358,14 @@ namespace InventoryKamera
                 CharacterTileBounds = strict.CharacterTileBounds
             };
             var geometry = new Geometry(frame);
+            result.White = geometry.White;
             var evidence = new List<string>
             {
                 $"tolerant pass expected={expected}, strict={strict.State}",
                 "strict evidence=" + (strict.Evidence ?? string.Empty)
             };
+            if (geometry.White.IsTinted)
+                evidence.Add("display white=" + geometry.White + "; white levels are read against it");
             try
             {
                 CharacterScreenRecognition resolved = TryResolveTolerantDetailOverlay(frame, geometry, evidence, result, expected, strict);
@@ -491,7 +553,7 @@ namespace InventoryKamera
         {
             var rows = new List<string>();
             foreach (int centerY in new[] { 154, 224, 294, 364, 434, 504 })
-                rows.Add(ReadWhiteHudText(frame, geometry.TopRect(143, centerY - 25, 280, 50), PageSegMode.SingleLine, true));
+                rows.Add(ReadWhiteHudText(frame, geometry, geometry.TopRect(143, centerY - 25, 280, 50), PageSegMode.SingleLine, true));
             string text = string.Join("\n", rows);
             evidence.Add("sidebar isolated light/gold-glyph rows='" + text + "'");
             return text;
@@ -504,7 +566,7 @@ namespace InventoryKamera
             foreach (var region in new[] { geometry.TopRect(1430, 132, 280, 82),
                 geometry.TopRect(1430, 217, 280, 94), geometry.TopRect(1430, 313, 280, 99) })
             {
-                string text = ReadWhiteHudText(frame, region, PageSegMode.SparseText, true);
+                string text = ReadWhiteHudText(frame, geometry, region, PageSegMode.SparseText, true);
                 rows.Add(text);
                 // Count spatial rows, not repeated readings of the same Lv label.
                 if (CountLevelLabels(text) > 0) found++;
@@ -595,8 +657,8 @@ namespace InventoryKamera
 
         private static bool HasTolerantSelectedSidebarMarker(Bitmap frame, Geometry geometry, int centerY)
         {
-            return BrightPixelFraction(frame, geometry.TopRect(118, centerY - 28, 22, 56)) >= 0.015 &&
-                BrightPixelFraction(frame, geometry.TopRect(143, centerY - 28, 280, 56)) >= 0.025;
+            return BrightPixelFraction(frame, geometry, geometry.TopRect(118, centerY - 28, 22, 56)) >= 0.015 &&
+                BrightPixelFraction(frame, geometry, geometry.TopRect(143, centerY - 28, 280, 56)) >= 0.025;
         }
 
         private static int? FindTolerantDetailPanelEdge(Bitmap frame, Geometry geometry)
@@ -696,7 +758,7 @@ namespace InventoryKamera
                 return GenshinProcesor.AnalyzeText(crop, PageSegMode.SparseText).Trim();
         }
 
-        private static string ReadWhiteHudText(Bitmap frame, Rectangle region, PageSegMode mode = PageSegMode.SingleLine,
+        private static string ReadWhiteHudText(Bitmap frame, Geometry geometry, Rectangle region, PageSegMode mode = PageSegMode.SingleLine,
             bool characterControls = false)
         {
             region = Rectangle.Intersect(region, new Rectangle(Point.Empty, frame.Size));
@@ -706,12 +768,13 @@ namespace InventoryKamera
                 // HP keeps its neutral-white mask. Character controls additionally
                 // use muted gold ink (e.g. RGB210/200/174 on a bright Geo background),
                 // which must not be discarded just because its blue channel is below 185.
+                // Both masks follow the frame's white, so a display tint that scales
+                // every channel does not erase the text (issue #48).
                 for (int y = 0; y < glyphs.Height; y++)
                     for (int x = 0; x < glyphs.Width; x++)
                     {
                         Color color = frame.GetPixel(region.X + x, region.Y + y);
-                        int low = Math.Min(color.R, Math.Min(color.G, color.B));
-                        int high = Math.Max(color.R, Math.Max(color.G, color.B));
+                        int low = geometry.White.Minimum(color), high = geometry.White.Maximum(color);
                         bool white = low >= 185 && high - low <= 45;
                         bool gold = characterControls && color.R >= 185 && color.G >= 175 && color.B >= 150
                             && color.R >= color.G && color.G >= color.B && color.R - color.G <= 30 && color.G - color.B <= 50;
@@ -756,7 +819,7 @@ namespace InventoryKamera
             // member's name or which row is active. The active key can be gray.
             for (int y = (int)(frame.Height * 0.20); y < frame.Height * 0.62; y++)
             {
-                bool key = IsPartyKeycapEdgeWhite(frame, centerX, y, offsetX, offsetY);
+                bool key = IsPartyKeycapEdgeWhite(frame, geometry, centerX, y, offsetX, offsetY);
                 Color center = frame.GetPixel(centerX, y);
                 key &= Math.Max(center.R, Math.Max(center.G, center.B)) < 140;
                 if (key)
@@ -772,15 +835,14 @@ namespace InventoryKamera
             return keys.Count;
         }
 
-        private static bool IsPartyKeycapEdgeWhite(Bitmap frame, int centerX, int y, int offsetX, int offsetY)
+        private static bool IsPartyKeycapEdgeWhite(Bitmap frame, Geometry geometry, int centerX, int y, int offsetX, int offsetY)
         {
             foreach (int dx in new[] { -offsetX, offsetX })
                 foreach (int dy in new[] { -offsetY, offsetY })
                 {
                     Color color = frame.GetPixel(centerX + dx, y + dy);
-                    if (Math.Min(color.R, Math.Min(color.G, color.B)) < 235 ||
-                        Math.Max(color.R, Math.Max(color.G, color.B)) -
-                        Math.Min(color.R, Math.Min(color.G, color.B)) > 15) return false;
+                    int low = geometry.White.Minimum(color);
+                    if (low < 235 || geometry.White.Maximum(color) - low > 15) return false;
                 }
             return true;
         }
@@ -830,11 +892,11 @@ namespace InventoryKamera
             // word 'Constellation' or an animated sparkle as a selected tab.
             Rectangle marker = geometry.TopRect(118, 336, 22, 56);
             Rectangle label = geometry.TopRect(143, 336, 280, 56);
-            return BrightPixelFraction(frame, marker) >= 0.02 &&
-                BrightPixelFraction(frame, label) >= 0.04;
+            return BrightPixelFraction(frame, geometry, marker) >= 0.02 &&
+                BrightPixelFraction(frame, geometry, label) >= 0.04;
         }
 
-        private static double BrightPixelFraction(Bitmap frame, Rectangle region)
+        private static double BrightPixelFraction(Bitmap frame, Geometry geometry, Rectangle region)
         {
             region = Rectangle.Intersect(region, new Rectangle(Point.Empty, frame.Size));
             if (region.Width < 1 || region.Height < 1) return 0;
@@ -842,8 +904,7 @@ namespace InventoryKamera
             for (int y = region.Top; y < region.Bottom; y++)
                 for (int x = region.Left; x < region.Right; x++)
                 {
-                    Color color = frame.GetPixel(x, y);
-                    if (Math.Min(color.R, Math.Min(color.G, color.B)) >= 210) bright++;
+                    if (geometry.White.Minimum(frame.GetPixel(x, y)) >= 210) bright++;
                 }
             return (double)bright / (region.Width * region.Height);
         }
@@ -903,8 +964,7 @@ namespace InventoryKamera
                 int sampleY = y + (int)Math.Round(Math.Sin(radians) * geometry.ScaleX(radius));
                 if (sampleX < 0 || sampleY < 0 || sampleX >= frame.Width || sampleY >= frame.Height) continue;
                 Color color = frame.GetPixel(sampleX, sampleY);
-                if (Math.Max(color.R, Math.Max(color.G, color.B)) >= 205 &&
-                    Math.Min(color.R, Math.Min(color.G, color.B)) >= 165) matches++;
+                if (geometry.White.Maximum(color) >= 205 && geometry.White.Minimum(color) >= 165) matches++;
                 int innerX = x + (int)Math.Round(Math.Cos(radians) * geometry.ScaleX(radius - 5));
                 int innerY = y + (int)Math.Round(Math.Sin(radians) * geometry.ScaleX(radius - 5));
                 int outerX = x + (int)Math.Round(Math.Cos(radians) * geometry.ScaleX(radius + 5));
@@ -923,12 +983,12 @@ namespace InventoryKamera
                 for (int offsetX = -18; offsetX <= 18; offsetX += 6)
                 {
                     int sampleX = x + geometry.ScaleX(offsetX), sampleY = y + geometry.ScaleY(offsetY);
-                    if (sampleX < 0 || sampleY < 0 || sampleX >= frame.Width || sampleY >= frame.Height) continue;
-                    Color color = frame.GetPixel(sampleX, sampleY);
-                    int low = Math.Min(color.R, Math.Min(color.G, color.B));
-                    int high = Math.Max(color.R, Math.Max(color.G, color.B));
-                    if (low >= 130 && high - low <= 80) bright++;
-                }
+                if (sampleX < 0 || sampleY < 0 || sampleX >= frame.Width || sampleY >= frame.Height) continue;
+                Color color = frame.GetPixel(sampleX, sampleY);
+                int low = geometry.White.Minimum(color);
+                int high = geometry.White.Maximum(color);
+                if (low >= 130 && high - low <= 80) bright++;
+            }
             return bright >= 6;
         }
 
@@ -974,7 +1034,7 @@ namespace InventoryKamera
                 foreach (int referenceY in new[] { 2, 6, 10 })
                 {
                     Color color = frame.GetPixel(x + geometry.ScaleX(referenceX), y + geometry.ScaleX(referenceY));
-                    if (Math.Min(color.R, Math.Min(color.G, color.B)) >= 185) body++;
+                    if (geometry.White.Minimum(color) >= 185) body++;
                 }
             foreach (int referenceX in new[] { -20, 20 })
                 foreach (int referenceY in new[] { -17, 17 })
@@ -1031,14 +1091,118 @@ namespace InventoryKamera
             return null;
         }
 
+        /// <summary>The UI white of a full frame; regressions read it without running OCR.</summary>
+        internal static UiWhite ReadUiWhite(Bitmap frame)
+        {
+            if (frame == null) throw new ArgumentNullException(nameof(frame));
+            if (frame.Width < 640 || frame.Height < 360) return UiWhite.Neutral;
+            return new Geometry(frame).White;
+        }
+
+        /// <summary>
+        /// Brightest plateau of the UI's white text. A display tint lowers some
+        /// channels of every white element alike, so an equally bright plateau
+        /// must agree on the tint before it is trusted; anything else keeps neutral white.
+        /// </summary>
+        private static UiWhite EstimateUiWhite(Bitmap frame, Geometry geometry)
+        {
+            var plateaus = new List<Color>();
+            foreach (Rectangle region in geometry.WhiteSourceRegions())
+            {
+                Color plateau;
+                if (TryReadWhitePlateau(frame, region, out plateau)) plateaus.Add(plateau);
+            }
+            if (plateaus.Count == 0) return UiWhite.Neutral;
+            Color reference = plateaus.OrderByDescending(Luma).First();
+            if (!IsPlausibleWhite(reference)) return UiWhite.Neutral;
+            int referenceHighest = Math.Max(reference.R, Math.Max(reference.G, reference.B));
+            foreach (Color plateau in plateaus)
+            {
+                // Warmer art below the white text is not a second white.
+                int highest = Math.Max(plateau.R, Math.Max(plateau.G, plateau.B));
+                if (highest >= referenceHighest - 3 && IsPlausibleWhite(plateau) && !SameTint(reference, plateau))
+                    return UiWhite.Neutral;
+            }
+            int lowest = Math.Min(reference.R, Math.Min(reference.G, reference.B));
+            // Slightly warm UI text is normal; only a clear channel imbalance is a tint.
+            return referenceHighest - lowest <= 24 ? UiWhite.Neutral : new UiWhite(reference.R, reference.G, reference.B);
+        }
+
+        /// <summary>Median colour of a region's brightest text core; false for a dim region or a few stray pixels.</summary>
+        private static bool TryReadWhitePlateau(Bitmap frame, Rectangle region, out Color white)
+        {
+            white = Color.Black;
+            region = Rectangle.Intersect(region, new Rectangle(Point.Empty, frame.Size));
+            if (region.Width < 2 || region.Height < 2) return false;
+            var pixels = new List<Color>(region.Width * region.Height);
+            int highest = 0;
+            for (int y = region.Top; y < region.Bottom; y++)
+                for (int x = region.Left; x < region.Right; x++)
+                {
+                    Color color = frame.GetPixel(x, y);
+                    pixels.Add(color);
+                    highest = Math.Max(highest, Luma(color));
+                }
+            int band = Math.Max(4, highest / 33);
+            var red = new List<int>();
+            var green = new List<int>();
+            var blue = new List<int>();
+            foreach (Color color in pixels)
+            {
+                if (Luma(color) < highest - band) continue;
+                red.Add(color.R);
+                green.Add(color.G);
+                blue.Add(color.B);
+            }
+            if (red.Count < Math.Max(12, region.Width * region.Height / 500)) return false;
+            red.Sort();
+            green.Sort();
+            blue.Sort();
+            white = Color.FromArgb(red[red.Count / 2], green[green.Count / 2], blue[blue.Count / 2]);
+            return true;
+        }
+
+        /// <summary>White text sits near the top of the range and is unsaturated; gold highlights are not white.</summary>
+        private static bool IsPlausibleWhite(Color color)
+        {
+            int highest = Math.Max(color.R, Math.Max(color.G, color.B));
+            int lowest = Math.Min(color.R, Math.Min(color.G, color.B));
+            return highest >= 235 && lowest * 10 >= highest * 6;
+        }
+
+        private static bool SameTint(Color first, Color second)
+        {
+            double firstHighest = Math.Max(first.R, Math.Max(first.G, first.B));
+            double secondHighest = Math.Max(second.R, Math.Max(second.G, second.B));
+            return Math.Abs(first.R / firstHighest - second.R / secondHighest) <= 0.06 &&
+                Math.Abs(first.G / firstHighest - second.G / secondHighest) <= 0.06 &&
+                Math.Abs(first.B / firstHighest - second.B / secondHighest) <= 0.06;
+        }
+
+        private static int Luma(Color color) => (color.R * 299 + color.G * 587 + color.B * 114) / 1000;
+
         private sealed class Geometry
         {
             private readonly Bitmap frame;
             internal readonly bool Wide;
+            /// <summary>The UI white of this frame; neutral unless its white text shows a display tint.</summary>
+            internal readonly UiWhite White;
             internal Geometry(Bitmap frame)
             {
                 this.frame = frame;
                 Wide = (double)frame.Width / frame.Height >= 1.7;
+                White = EstimateUiWhite(frame, this);
+            }
+            /// <summary>
+            /// Regions that hold the UI's white text: the Mora counter of every
+            /// character screen and overlay, and the three selectable sidebar tabs.
+            /// </summary>
+            internal IEnumerable<Rectangle> WhiteSourceRegions()
+            {
+                yield return TopRect(1580, 26, 260, 44);
+                yield return TopRect(143, 126, 280, 56);
+                yield return TopRect(143, 336, 280, 56);
+                yield return TopRect(143, 406, 280, 56);
             }
             internal int ScaleX(double value) => (int)Math.Round(value * frame.Width / 1920.0);
             internal int ScaleY(double value) => (int)Math.Round(value * frame.Height / (Wide ? 1080.0 : 1200.0));

@@ -9,6 +9,8 @@ param(
     [string]$CountCaptureDirectory,
     [Parameter(HelpMessage='Replay saved character header and talent screen OCR failures, including pooled OCR isolation, using the saved lookup tables.')]
     [string]$CharacterOcrCaptureDirectory,
+    [Parameter(HelpMessage='Replay saved character frames against a warm display tint; every frame must keep its screen identity (issue #48).')]
+    [string]$WhiteCaptureDirectory,
     [string]$PaimonScreenshotPath,
     [string]$DependencyDirectory,
     [string]$CompilerPath
@@ -113,6 +115,7 @@ if ($NavigationCaptureDirectory) { $testArguments += @('--navigation-capture-dir
 if ($PaneCaptureDirectory) { $testArguments += @('--pane-capture-directory', (Resolve-Path -LiteralPath $PaneCaptureDirectory).Path) }
 if ($CountCaptureDirectory) { $testArguments += @('--count-capture-directory', (Resolve-Path -LiteralPath $CountCaptureDirectory).Path) }
 if ($CharacterOcrCaptureDirectory) { $testArguments += @('--character-ocr-capture-directory', (Resolve-Path -LiteralPath $CharacterOcrCaptureDirectory).Path) }
+if ($WhiteCaptureDirectory) { $testArguments += @('--white-capture-directory', (Resolve-Path -LiteralPath $WhiteCaptureDirectory).Path) }
 if ($PaimonScreenshotPath) { $testArguments += @('--paimon-screenshot', (Resolve-Path -LiteralPath $PaimonScreenshotPath).Path) }
 Push-Location -LiteralPath $outputDirectory
 try {

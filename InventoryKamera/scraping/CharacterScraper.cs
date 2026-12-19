@@ -1466,7 +1466,7 @@ namespace InventoryKamera
 					yOffset = (int)( ( 225 + ( constellation * 75 ) ) / yReference * Navigation.GetHeight() );
 				}
 
-				CharacterNavigation.ClickDetail($"open {character.NameGOOD} constellation {constellation + 1}",
+                var detail = CharacterNavigation.ClickDetail($"open {character.NameGOOD} constellation {constellation + 1}",
 					1130 / 1280.0, yOffset / (double)Navigation.GetHeight(), CharacterScreenState.ConstellationDetails);
 
 				if (Properties.Settings.Default.LogScreenshots)
@@ -1481,8 +1481,7 @@ namespace InventoryKamera
 					// Check a small region next to the text "Activate"
 					// for a mostly white backround
 					ImageStatistics statistics = new ImageStatistics(region);
-					if (statistics.Red.Mean >= 190 && statistics.Green.Mean >= 190 && statistics.Blue.Mean >= 190) 
-						break;
+					if (IsActivateButton(statistics, detail.White)) break;
 					
 				}
 			}
@@ -1490,6 +1489,16 @@ namespace InventoryKamera
 			CharacterNavigation.CloseDetail(CharacterScreenState.ConstellationDetails, "close constellation details");
 			UserInterface.SetCharacter_Constellation(constellation);
 			return constellation;
+		}
+
+		/// <summary>
+		/// The Activate button is the game's light panel colour. A display tint
+		/// lowers some channels of it, so each channel is judged against the UI
+		/// white of the frame the overlay was recognized on (issue #48).
+		/// </summary>
+		internal static bool IsActivateButton(ImageStatistics statistics, UiWhite white)
+		{
+			return white.Level(statistics.Red.Mean, statistics.Green.Mean, statistics.Blue.Mean) >= 190;
 		}
 
 		private static Dictionary<string, int> ScanTalents(Character character)
