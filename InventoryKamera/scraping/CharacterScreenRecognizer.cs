@@ -1099,59 +1099,6 @@ namespace InventoryKamera
             return new Geometry(frame).White;
         }
 
-        /// <summary>Median colour of a region's brightest text core; false for a dim region or a few stray pixels.</summary>
-        private static bool TryReadWhitePlateau(Bitmap frame, Rectangle region, out Color white)
-        {
-            white = Color.Black;
-            region = Rectangle.Intersect(region, new Rectangle(Point.Empty, frame.Size));
-            if (region.Width < 2 || region.Height < 2) return false;
-            var pixels = new List<Color>(region.Width * region.Height);
-            int highest = 0;
-            for (int y = region.Top; y < region.Bottom; y++)
-                for (int x = region.Left; x < region.Right; x++)
-                {
-                    Color color = frame.GetPixel(x, y);
-                    pixels.Add(color);
-                    highest = Math.Max(highest, Luma(color));
-                }
-            int band = Math.Max(4, highest / 33);
-            var red = new List<int>();
-            var green = new List<int>();
-            var blue = new List<int>();
-            foreach (Color color in pixels)
-            {
-                if (Luma(color) < highest - band) continue;
-                red.Add(color.R);
-                green.Add(color.G);
-                blue.Add(color.B);
-            }
-            if (red.Count < Math.Max(12, region.Width * region.Height / 500)) return false;
-            red.Sort();
-            green.Sort();
-            blue.Sort();
-            white = Color.FromArgb(red[red.Count / 2], green[green.Count / 2], blue[blue.Count / 2]);
-            return true;
-        }
-
-        /// <summary>White text sits near the top of the range and is unsaturated; gold highlights are not white.</summary>
-        private static bool IsPlausibleWhite(Color color)
-        {
-            int highest = Math.Max(color.R, Math.Max(color.G, color.B));
-            int lowest = Math.Min(color.R, Math.Min(color.G, color.B));
-            return highest >= 235 && lowest * 10 >= highest * 6;
-        }
-
-        private static bool SameTint(Color first, Color second)
-        {
-            double firstHighest = Math.Max(first.R, Math.Max(first.G, first.B));
-            double secondHighest = Math.Max(second.R, Math.Max(second.G, second.B));
-            return Math.Abs(first.R / firstHighest - second.R / secondHighest) <= 0.06 &&
-                Math.Abs(first.G / firstHighest - second.G / secondHighest) <= 0.06 &&
-                Math.Abs(first.B / firstHighest - second.B / secondHighest) <= 0.06;
-        }
-
-        private static int Luma(Color color) => (color.R * 299 + color.G * 587 + color.B * 114) / 1000;
-
         private sealed class Geometry
         {
             private readonly Bitmap frame;
@@ -1193,6 +1140,59 @@ namespace InventoryKamera
                 // Slightly warm UI text is normal; only a clear channel imbalance is a tint.
                 return referenceHighest - lowest <= 24 ? UiWhite.Neutral : new UiWhite(reference.R, reference.G, reference.B);
             }
+
+            /// <summary>Median colour of a region's brightest text core; false for a dim region or a few stray pixels.</summary>
+            private static bool TryReadWhitePlateau(Bitmap frame, Rectangle region, out Color white)
+            {
+                white = Color.Black;
+                region = Rectangle.Intersect(region, new Rectangle(Point.Empty, frame.Size));
+                if (region.Width < 2 || region.Height < 2) return false;
+                var pixels = new List<Color>(region.Width * region.Height);
+                int highest = 0;
+                for (int y = region.Top; y < region.Bottom; y++)
+                    for (int x = region.Left; x < region.Right; x++)
+                    {
+                        Color color = frame.GetPixel(x, y);
+                        pixels.Add(color);
+                        highest = Math.Max(highest, Luma(color));
+                    }
+                int band = Math.Max(4, highest / 33);
+                var red = new List<int>();
+                var green = new List<int>();
+                var blue = new List<int>();
+                foreach (Color color in pixels)
+                {
+                    if (Luma(color) < highest - band) continue;
+                    red.Add(color.R);
+                    green.Add(color.G);
+                    blue.Add(color.B);
+                }
+                if (red.Count < Math.Max(12, region.Width * region.Height / 500)) return false;
+                red.Sort();
+                green.Sort();
+                blue.Sort();
+                white = Color.FromArgb(red[red.Count / 2], green[green.Count / 2], blue[blue.Count / 2]);
+                return true;
+            }
+
+            /// <summary>White text sits near the top of the range and is unsaturated; gold highlights are not white.</summary>
+            private static bool IsPlausibleWhite(Color color)
+            {
+                int highest = Math.Max(color.R, Math.Max(color.G, color.B));
+                int lowest = Math.Min(color.R, Math.Min(color.G, color.B));
+                return highest >= 235 && lowest * 10 >= highest * 6;
+            }
+
+            private static bool SameTint(Color first, Color second)
+            {
+                double firstHighest = Math.Max(first.R, Math.Max(first.G, first.B));
+                double secondHighest = Math.Max(second.R, Math.Max(second.G, second.B));
+                return Math.Abs(first.R / firstHighest - second.R / secondHighest) <= 0.06 &&
+                    Math.Abs(first.G / firstHighest - second.G / secondHighest) <= 0.06 &&
+                    Math.Abs(first.B / firstHighest - second.B / secondHighest) <= 0.06;
+            }
+
+            private static int Luma(Color color) => (color.R * 299 + color.G * 587 + color.B * 114) / 1000;
 
             /// <summary>
             /// Regions that hold the UI's white text: the Mora counter of every
