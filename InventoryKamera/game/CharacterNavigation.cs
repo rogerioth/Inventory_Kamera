@@ -261,7 +261,8 @@ namespace InventoryKamera
             Require(basePane, context + " after closing detail");
         }
 
-        public static void ClickDetail(string context, double x, double y, CharacterScreenState expectedDetail)
+        /// <summary>Returns the verified overlay, including the UI white of its captured frame.</summary>
+        public static CharacterScreenRecognition ClickDetail(string context, double x, double y, CharacterScreenState expectedDetail)
         {
             CharacterScreenState basePane = DetailBase(expectedDetail);
             ValidateCoordinate(x, y);
@@ -278,11 +279,12 @@ namespace InventoryKamera
                 input.Click(x, y);
                 input.Wait(500);
                 if (TryVerify(context + " after detail click", state => state.State == expectedDetail,
-                    expectedDetail.ToString(), out var current, expectedDetail)) return;
+                    expectedDetail.ToString(), out var current, expectedDetail)) return current;
                 if (attempt >= 2 || current.State != basePane)
                     throw Failure(context, current, "The " + expectedDetail + " overlay did not open after a verified click.");
                 Logger.Warn("Detail click did not open {0} during {1}; verified {2} is still visible, retrying once", expectedDetail, context, basePane);
             }
+            throw new InvalidOperationException("A detail click returns or throws by its second attempt.");
         }
 
         public static void SelectPane(CharacterScreenState pane, double x, double y, string context)

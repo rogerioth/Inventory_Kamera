@@ -18,8 +18,13 @@ The first token-backed PR analysis also passed its quality gate and published
 
 1. Restores and rebuilds the application project for Debug `AnyCPU`, then Debug
    `x64`. These builds run sequentially because their intermediate output is shared.
-2. Runs the default achievement, character-navigation, artifact-database, and
-   material-quantity harnesses against the x64 output: **27 grouped checks**.
+2. Runs the default achievement, character-navigation, artifact-database,
+   material-quantity, and lookup-update harnesses against the x64 output: **33 grouped
+   checks**.
+
+The achievement, character-navigation, artifact-database and lookup-update runners
+share one compile-and-run recipe, [`tests/harness.ps1`](../tests/harness.ps1). A
+runner names its harness and passes its own replay options.
 
 Checkout explicitly uses `method: full`. CircleCI's default blobless checkout
 can omit historical file contents needed by Sonar's Git blame reader, causing
@@ -38,12 +43,15 @@ Run the same baseline from the repository root:
 ```
 
 No app or live game opens. The default checks use synthetic data and injected
-navigation; the blank-frame guard also exercises native
-OCR. They do not download game data or need a private lookup cache.
+navigation; the blank-frame guard also exercises native OCR, a printed
+constellation page is read with neutral and warm-tinted white, and the
+lookup-update checks feed synthetic upstream documents to the production
+updater. They do not download game data or need a private lookup cache.
 
 Screenshot replays remain optional local checks because their captures and
 catalogs are not committed. Traveler checks are also excluded from this baseline:
-they require a saved game-data source directory. See [Development](development.md)
+they require a saved game-data source directory, as do the saved-dump replays of
+the lookup-update harness. See [Development](development.md)
 for the individual harness options.
 
 ## CircleCI project settings and budget
@@ -80,6 +88,10 @@ The analysis step after the baseline checks runs
 upload results. This is the C# analysis path described in Sonar's
 [scanner documentation](https://docs.sonarsource.com/sonarqube-cloud/analyzing-source-code/scanners/sonarscanner-for-dotnet/using).
 No CircleCI Sonar orb is used, and automatic analysis must remain off.
+The analysis covers the PowerShell scripts next to the C# sources, so the new-code
+conditions apply to them too. A step copied between scripts fails the duplication
+condition like copied C#; a step that more than one script needs belongs in a shared
+file such as `tests/harness.ps1`.
 The tool manifest pins SonarScanner for .NET to version **11.3.0**. The script
 checks the PR repository, branch, and head commit before uploading an analysis.
 
@@ -92,7 +104,7 @@ Sonar token through the account's security settings and replace its CircleCI
 value; never put it in repository files or badge URLs.
 
 The harness results are **not coverage measurements**. No coverage report is
-currently generated or imported; coverage must not be inferred from the 27
+currently generated or imported; coverage must not be inferred from the 33
 checks or filled with invented values.
 
 The project is assigned **Inventory Kamera - new code**, a project-specific copy

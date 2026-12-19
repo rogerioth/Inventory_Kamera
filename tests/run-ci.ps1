@@ -41,13 +41,15 @@ try {
         }
     }
 
-    # Default checks use synthetic data and fake navigation. Do not pass capture
-    # or source directories: those optional replays need local, ignored files.
+    # Default checks use synthetic data, fake navigation and synthetic upstream
+    # documents. Do not pass capture or source directories: those optional replays
+    # need local, ignored files.
     foreach ($runner in @(
         'run-achievement-tests.ps1',
         'run-character-navigation-tests.ps1',
         'run-artifact-database-tests.ps1',
-        'run-material-quantity-tests.ps1'
+        'run-material-quantity-tests.ps1',
+        'run-lookup-update-tests.ps1'
     )) {
         Write-Host "Running $runner"
         & (Join-Path $PSScriptRoot $runner) -DependencyDirectory $dependencyDirectory -CompilerPath $CompilerPath

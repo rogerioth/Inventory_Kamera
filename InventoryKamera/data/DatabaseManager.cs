@@ -39,7 +39,17 @@ namespace InventoryKamera
                 Directory.CreateDirectory(_listdir);
                 return _listdir;
             }
-            set { _listdir = value; }
+            // Table, metadata and version paths are built by appending file names to
+            // this directory, so a path without a trailing separator would write the
+            // tables beside it (e.g. "listsweapons.json") instead of inside it. Null and
+            // empty paths are stored as given: they are invalid and must keep failing on
+            // first use rather than being turned into a root path.
+            set
+            {
+                bool terminated = value != null && (value.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+                    || value.EndsWith(Path.AltDirectorySeparatorChar.ToString(), StringComparison.Ordinal));
+                _listdir = string.IsNullOrEmpty(value) || terminated ? value : value + Path.DirectorySeparatorChar;
+            }
         }
 
         private const string WeaponsJson = "weapons.json";
@@ -645,13 +655,20 @@ namespace InventoryKamera
             Mappings.Clear();
         }
 
-        private static string LoadJsonFromURLAsync(string url)
+        // Reads one upstream JSON document. The offline harnesses replace this so the
+        // production updater can run against a saved game-data dump without network access.
+        internal static Func<string, string> DownloadText { get; set; } = url =>
         {
             using (WebClient client = new WebClient())
             {
                 client.Encoding = System.Text.Encoding.UTF8;
                 return client.DownloadString(url);
             }
+        };
+
+        private static string LoadJsonFromURLAsync(string url)
+        {
+            return DownloadText(url);
         }
 
         private UpdateStatus UpdateList(ListType list, bool force = false)

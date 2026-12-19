@@ -18,15 +18,16 @@ namespace InventoryKamera.Tests
         private static int Main(string[] args)
         {
             string captures = null, navigationCaptures = null, paneCaptures = null, countCaptures = null, paimon = null,
-                characterOcrCaptures = null;
+                characterOcrCaptures = null, whiteCaptures = null;
             for (int index = 0; index < args.Length; ++index)
             {
                 if (index + 1 >= args.Length ||
                     (args[index] != "--capture-directory" && args[index] != "--navigation-capture-directory"
                     && args[index] != "--pane-capture-directory" && args[index] != "--count-capture-directory"
-                    && args[index] != "--character-ocr-capture-directory" && args[index] != "--paimon-screenshot"))
+                    && args[index] != "--character-ocr-capture-directory" && args[index] != "--paimon-screenshot"
+                    && args[index] != "--white-capture-directory"))
                 {
-                    Console.Error.WriteLine("Usage: CharacterNavigationTests.exe [--capture-directory <saved character screenshots>] [--navigation-capture-directory <saved entry failure frames>] [--pane-capture-directory <saved constellation pane and detail frames>] [--count-capture-directory <saved roster-count failure frames>] [--character-ocr-capture-directory <saved header and talent OCR failure frames>] [--paimon-screenshot <saved Paimon image>]");
+                    Console.Error.WriteLine("Usage: CharacterNavigationTests.exe [--capture-directory <saved character screenshots>] [--navigation-capture-directory <saved entry failure frames>] [--pane-capture-directory <saved constellation pane and detail frames>] [--count-capture-directory <saved roster-count failure frames>] [--character-ocr-capture-directory <saved header and talent OCR failure frames>] [--paimon-screenshot <saved Paimon image>] [--white-capture-directory <saved character frames>]");
                     return 2;
                 }
                 if (args[index] == "--capture-directory") captures = args[++index];
@@ -34,6 +35,7 @@ namespace InventoryKamera.Tests
                 else if (args[index] == "--pane-capture-directory") paneCaptures = args[++index];
                 else if (args[index] == "--count-capture-directory") countCaptures = args[++index];
                 else if (args[index] == "--character-ocr-capture-directory") characterOcrCaptures = args[++index];
+                else if (args[index] == "--white-capture-directory") whiteCaptures = args[++index];
                 else paimon = args[++index];
             }
             Run("Detail cleanup cannot Escape from gameplay or a closed panel", DetailCleanup);
@@ -43,6 +45,9 @@ namespace InventoryKamera.Tests
             Run("Tolerant verification requires a fresh exact-pane quorum without issuing input", TolerantVerification);
             Run("Unknown avatar headers do not erase structural menu evidence", UnknownHeaderEvidence);
             Run("Blank full client screenshots cannot authorize gameplay or menu input", BlankFrameEvidence);
+            Run("A warm display tint does not hide the constellation pane", DisplayTint);
+            Run("UI white comes only from agreeing white text", UiWhiteEvidence);
+            Run("The Activate button follows the white of its overlay", ActivateButtonWhite);
             Run("Roster counting rejects a stalled or interrupted traversal", RosterCounting);
             Run("Recovery restores the exact character without counting a false wrap", ResumeCheckpoint);
             Run("Failed character details retry within a bound and require a verified checkpoint before omission", FailedCharacterRecovery);
@@ -54,6 +59,8 @@ namespace InventoryKamera.Tests
                 Run("Glowing constellation pane replay avoids repeated clicks and preserves detail overlays", () => PaneCaptureReplay(paneCaptures));
             if (countCaptures != null)
                 Run("Actual roster-count Attributes frames verify before any roster input", () => CountCaptureReplay(countCaptures));
+            if (whiteCaptures != null)
+                Run("Saved character frames keep their identity under a warm display tint", () => WhiteCaptureReplay(whiteCaptures));
             if (characterOcrCaptures != null)
             {
                 Run("Character header replay retains identity across numeric and achievement OCR", () => CharacterHeaderCaptureReplay(characterOcrCaptures));
@@ -269,7 +276,8 @@ namespace InventoryKamera.Tests
             var detail = new FakeInput(CharacterScreenState.Talents);
             detail.OnClick = () => { if (detail.Clicks.Count == 2) detail.State = CharacterScreenState.TalentDetails; };
             detail.Begin();
-            CharacterNavigation.ClickDetail("retry missed auto talent", .88, .16, CharacterScreenState.TalentDetails);
+            var reopened = CharacterNavigation.ClickDetail("retry missed auto talent", .88, .16, CharacterScreenState.TalentDetails);
+            Equal(CharacterScreenState.TalentDetails, reopened.State, "A verified detail click returns the recognized overlay with its frame white");
             Equal(2, detail.Clicks.Count, "One missed detail click is retried only on its verified base pane");
             Equal(0, detail.Keys.Count, "Detail retry sends no Escape");
             CharacterNavigation.EndScan();
@@ -582,6 +590,219 @@ namespace InventoryKamera.Tests
                 Check(!result.IsCharacterMenu && !result.CharacterTileBounds.HasValue,
                     "A blank full frame cannot authorize character-menu or tile actions.");
             }
+        }
+
+        /// <summary>The capture of issue #48: a display tint renders UI white (255,255,255) as (255,218,181).</summary>
+        private static Bitmap WarmTint(Bitmap source)
+        {
+            var tinted = new Bitmap(source.Width, source.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+            Rectangle bounds = new Rectangle(0, 0, source.Width, source.Height);
+            System.Drawing.Imaging.BitmapData data = source.LockBits(bounds, System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+            int bytes = Math.Abs(data.Stride) * source.Height;
+            var values = new byte[bytes];
+            System.Runtime.InteropServices.Marshal.Copy(data.Scan0, values, 0, bytes);
+            source.UnlockBits(data);
+            for (int index = 0; index + 2 < bytes; index += 3)
+            {
+                // Pixel rows are stored blue, green, red.
+                values[index] = (byte)(values[index] * 181 / 255);
+                values[index + 1] = (byte)(values[index + 1] * 218 / 255);
+            }
+            data = tinted.LockBits(bounds, System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+            System.Runtime.InteropServices.Marshal.Copy(values, 0, data.Scan0, bytes);
+            tinted.UnlockBits(data);
+            return tinted;
+        }
+
+        /// <summary>
+        /// A printed constellation page: the six sidebar tabs with Constellation
+        /// selected, the Mora counter, and locked or activated medallions in the
+        /// six rows the recognizer samples.
+        /// </summary>
+        private static Bitmap ConstellationPane(int activated)
+        {
+            var frame = new Bitmap(1920, 1080, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+            using (Graphics graphics = Graphics.FromImage(frame))
+            {
+                graphics.Clear(Color.FromArgb(20, 40, 70));
+                graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                string[] labels = { "Attributes", "Weapons", "Artifacts", "Constellation", "Talents", "Profile" };
+                for (int row = 0; row < labels.Length; row++)
+                {
+                    int center = 154 + row * 70;
+                    bool selected = row == 3;
+                    using (var brush = new SolidBrush(selected ? Color.FromArgb(246, 242, 238) : Color.FromArgb(181, 180, 179)))
+                    using (var text = new Font("Segoe UI", selected ? 27 : 24, selected ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+                    {
+                        SizeF size = graphics.MeasureString(labels[row], text);
+                        graphics.DrawString(labels[row], text, brush, 150, center - size.Height / 2);
+                    }
+                    int half = selected ? 14 : 6, top = center - (selected ? 18 : 6), bottom = center + (selected ? 18 : 6);
+                    var marker = new[] { new Point(129, top), new Point(129 + half, center), new Point(129, bottom), new Point(129 - half, center) };
+                    using (var brush = new SolidBrush(selected ? Color.FromArgb(235, 228, 215) : Color.FromArgb(127, 127, 127)))
+                        graphics.FillPolygon(brush, marker);
+                }
+                using (var brush = new SolidBrush(Color.FromArgb(255, 255, 255)))
+                    graphics.FillRectangle(brush, 1660, 34, 130, 22);
+                for (int row = 0; row < 6; row++)
+                {
+                    int center = (int)Math.Round((180 + row * 75) * 1080 / 720.0), x = 1522;
+                    if (row < activated)
+                    {
+                        using (var pen = new Pen(Color.FromArgb(240, 240, 240), 10)) graphics.DrawEllipse(pen, x - 33, center - 33, 66, 66);
+                        using (var brush = new SolidBrush(Color.FromArgb(200, 200, 200))) graphics.FillEllipse(brush, x - 16, center - 16, 32, 32);
+                    }
+                    else
+                    {
+                        // A locked medallion: dark disc, gray ring and a white lock.
+                        using (var brush = new SolidBrush(Color.FromArgb(16, 14, 20))) graphics.FillEllipse(brush, x - 36, center - 36, 72, 72);
+                        using (var pen = new Pen(Color.FromArgb(100, 110, 120), 6)) graphics.DrawEllipse(pen, x - 33, center - 33, 66, 66);
+                        using (var brush = new SolidBrush(Color.FromArgb(255, 255, 255)))
+                        {
+                            graphics.FillRectangle(brush, x - 13, center - 2, 26, 18);
+                            using (var shackle = new Pen(Color.FromArgb(255, 255, 255), 4)) graphics.DrawEllipse(shackle, x - 8, center - 14, 16, 18);
+                        }
+                    }
+                }
+            }
+            return frame;
+        }
+
+        private static void DisplayTint()
+        {
+            // Levels are raw channel values while white is neutral and follow the tint otherwise.
+            Check(!UiWhite.Neutral.IsTinted && UiWhite.Neutral.Minimum(Color.FromArgb(255, 218, 181)) == 181,
+                "Neutral white keeps raw channel levels.");
+            var warm = new UiWhite(255, 218, 181);
+            Check(warm.IsTinted && warm.Minimum(Color.FromArgb(255, 218, 181)) == 255, "The frame's own white maps to full level.");
+            Equal(238, warm.Minimum(Color.FromArgb(246, 207, 169)), "A tinted selected tab returns to its neutral level.");
+            Check(warm.Minimum(Color.FromArgb(187, 157, 130)) < 210, "A tinted gray tab stays below white.");
+
+            foreach (int activated in new[] { 0, 4 })
+            {
+                using (Bitmap pane = ConstellationPane(activated))
+                {
+                    var neutral = CharacterScreenRecognizer.Read(pane);
+                    Equal(CharacterScreenState.Constellation, neutral.State, "Printed constellation pane: " + neutral.Evidence);
+                    Check(!neutral.White.IsTinted, "A neutral frame keeps neutral white.");
+                    using (Bitmap warmPane = WarmTint(pane))
+                    {
+                        var tinted = CharacterScreenRecognizer.Read(warmPane);
+                        Equal(CharacterScreenState.Constellation, tinted.State,
+                            "A warm display tint must not hide the selected Constellation pane (issue #48): " + tinted.Evidence);
+                        Check(tinted.White.IsTinted, "A tinted frame reports the white of its display.");
+                    }
+                }
+            }
+
+            // Three medallions stay inconclusive for the strict pass; the selected
+            // tab marker and the three locks must then carry the second pass.
+            using (Bitmap source = ConstellationPane(0))
+            using (Bitmap warmPane = WarmTint(source))
+            {
+                using (Graphics graphics = Graphics.FromImage(warmPane))
+                using (var brush = new SolidBrush(Color.FromArgb(17, 34, 60)))
+                    graphics.FillRectangle(brush, new Rectangle(1430, 560, 440, 340));
+                var strict = CharacterScreenRecognizer.Read(warmPane);
+                Equal(CharacterScreenState.CharacterMenu, strict.State, "Three medallions remain inconclusive in the strict pass: " + strict.Evidence);
+                var tolerant = CharacterScreenRecognizer.ReadTolerant(warmPane, CharacterScreenState.Constellation, strict);
+                Equal(CharacterScreenState.Constellation, tolerant.State,
+                    "The selected tab and three locks establish the pane against the display white: " + tolerant.Evidence);
+                TolerantRejects(warmPane, strict, CharacterScreenState.Talents, "Three medallions cannot establish Talents");
+            }
+        }
+
+        private static void UiWhiteEvidence()
+        {
+            // Mora counter and selected tab label in the regions the recognizer reads.
+            Func<Color, Color, Bitmap> sources = (mora, selected) =>
+            {
+                var frame = new Bitmap(1920, 1080);
+                using (Graphics graphics = Graphics.FromImage(frame))
+                {
+                    graphics.Clear(Color.FromArgb(35, 40, 55));
+                    using (var brush = new SolidBrush(mora)) graphics.FillRectangle(brush, 1660, 34, 130, 22);
+                    using (var brush = new SolidBrush(selected)) graphics.FillRectangle(brush, 150, 340, 240, 44);
+                }
+                return frame;
+            };
+            Color white = Color.FromArgb(255, 255, 255), tab = Color.FromArgb(246, 242, 238);
+            Color tintedWhite = Color.FromArgb(255, 218, 181), tintedTab = Color.FromArgb(246, 207, 169);
+            Color background = Color.FromArgb(35, 40, 55), gold = Color.FromArgb(255, 215, 128);
+            foreach (var frame in new[] {
+                Tuple.Create(sources(white, tab), "neutral white text", UiWhite.Neutral),
+                Tuple.Create(sources(tintedWhite, tintedTab), "a display tint", new UiWhite(255, 218, 181)),
+                Tuple.Create(sources(tintedWhite, Color.FromArgb(244, 197, 156)), "warmer art below the white", new UiWhite(255, 218, 181)),
+                Tuple.Create(sources(background, gold), "gold highlights only", UiWhite.Neutral),
+                Tuple.Create(sources(background, Color.FromArgb(181, 180, 179)), "dim gray text only", UiWhite.Neutral),
+                Tuple.Create(sources(tintedWhite, white), "equally bright whites of different tints", UiWhite.Neutral) })
+            {
+                try { Equal(frame.Item3, CharacterScreenRecognizer.ReadUiWhite(frame.Item1), frame.Item2 + " read as UI white"); }
+                finally { frame.Item1.Dispose(); }
+            }
+            using (var speck = sources(background, background))
+            {
+                using (Graphics graphics = Graphics.FromImage(speck))
+                    graphics.FillRectangle(Brushes.White, 1700, 40, 3, 2);
+                Equal(UiWhite.Neutral, CharacterScreenRecognizer.ReadUiWhite(speck), "A few stray bright pixels are not white text");
+            }
+            using (var small = new Bitmap(320, 180))
+                Equal(UiWhite.Neutral, CharacterScreenRecognizer.ReadUiWhite(small), "A header crop has no white-text regions");
+        }
+
+        private static void ActivateButtonWhite()
+        {
+            // The Activate button is the game's light panel colour (236,229,216), or (236,196,153) under the tint.
+            Check(ActivateButton(236, 229, 216, UiWhite.Neutral), "The Activate button stops the constellation count.");
+            Check(!ActivateButton(170, 132, 130, UiWhite.Neutral), "An unlocked constellation has no button.");
+            Check(!ActivateButton(236, 196, 153, UiWhite.Neutral), "A fixed white threshold misses the tinted button and would count to C6.");
+            Check(ActivateButton(236, 196, 153, new UiWhite(255, 218, 181)), "The tinted button stops the count against the overlay's white.");
+            Check(!ActivateButton(170, 132, 130, new UiWhite(255, 218, 181)), "An unlocked constellation stays without a button under any white.");
+        }
+
+        private static bool ActivateButton(int red, int green, int blue, UiWhite white)
+        {
+            using (var region = new Bitmap(10, 10))
+            {
+                using (Graphics graphics = Graphics.FromImage(region)) graphics.Clear(Color.FromArgb(red, green, blue));
+                var statistics = new Accord.Imaging.ImageStatistics(region);
+                return CharacterScraper.IsActivateButton(statistics, white);
+            }
+        }
+
+        /// <summary>Saved frames must read the same once a display tint warms their white (issue #48).</summary>
+        private static void WhiteCaptureReplay(string captures)
+        {
+            string[] paths = Directory.GetFiles(captures, "*.png", SearchOption.AllDirectories);
+            Check(paths.Length > 0, "Tint replay requires saved character frames.");
+            int compared = 0;
+            foreach (string path in paths)
+            {
+                using (var frame = new Bitmap(path))
+                {
+                    var neutral = CharacterScreenRecognizer.Read(frame);
+                    if (neutral.White.IsTinted)
+                    {
+                        Console.WriteLine("  REPLAY {0}: already tinted, white {1}, read as {2}", Path.GetFileName(path), neutral.White, neutral.State);
+                        continue;
+                    }
+                    using (Bitmap warm = WarmTint(frame))
+                    {
+                        var tinted = CharacterScreenRecognizer.Read(warm);
+                        // The controller follows strict misses with the tolerant pass; OCR of the same
+                        // pixels can differ under a tint, and a capture taken mid-animation on either side.
+                        if (tinted.State == CharacterScreenState.CharacterMenu && neutral.State != CharacterScreenState.CharacterMenu)
+                            tinted = CharacterScreenRecognizer.ReadTolerant(warm, neutral.State, tinted);
+                        else if (neutral.State == CharacterScreenState.CharacterMenu && tinted.State != CharacterScreenState.CharacterMenu)
+                            neutral = CharacterScreenRecognizer.ReadTolerant(frame, tinted.State, neutral);
+                        Equal(neutral.State, tinted.State,
+                            Path.GetFileName(path) + " changed identity under a warm display tint: " + tinted.Evidence);
+                        compared++;
+                    }
+                }
+            }
+            Console.WriteLine("  REPLAY {0} saved frames kept their identity under a warm display tint, directly or through the tolerant pass", compared);
         }
 
         private static void RosterCounting()

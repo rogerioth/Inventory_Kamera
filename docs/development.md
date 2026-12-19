@@ -13,7 +13,7 @@ How to build Inventory Kamera from source and work on it comfortably.
 
 ## Building
 
-Clone, then either:
+Clone, then pick one of these:
 
 - Open `InventoryKamera.sln` in Visual Studio, restore happens automatically, press `F5`; or
 - Command line:
@@ -24,6 +24,29 @@ Clone, then either:
   ```
 
   (`msbuild` from a *Developer Command Prompt for VS 2022*.)
+- Build and start the application project in one step:
+
+  ```powershell
+  .\scripts\run.ps1                        # Debug x64
+  .\scripts\run.ps1 -Configuration Release
+  ```
+
+  [`scripts/run.ps1`](../scripts/run.ps1) finds MSBuild through vswhere or on `PATH`,
+  restores and builds `InventoryKamera.csproj`, and starts the app from its output
+  folder (`bin\x64\<Configuration>`; `bin\<Configuration>` for `-Platform AnyCPU`).
+  It builds the project rather than the solution, so the installer project is not
+  needed. `-Rebuild` discards the previous intermediate output. An instance already
+  running from the same output folder blocks the build: close it, or pass
+  `-CloseRunning` to let the script stop it first.
+
+  The app starts **as administrator**: Windows asks for permission with a UAC prompt
+  before it opens, unless the shell is already elevated. Genshin started as
+  administrator (for example through *Run as administrator* on its launcher) only
+  accepts clicks and keys from a program of the same privilege level, so an
+  unelevated scan stops with *"The cursor could not reach the game"*. The build itself
+  runs with the shell's privileges. An instance this script started is elevated as
+  well: `-CloseRunning` asks for permission once more to stop it. Declining a prompt
+  stops the script.
 
 The first run of the built app generates `inventorylists/` by pulling game data from
 [animegamedata2](https://gitlab.com/Dimbreath/animegamedata2) — an internet connection is required
@@ -32,10 +55,13 @@ and the first text-map download is tens of megabytes.
 ## Continuous integration
 
 Run `.\tests\run-ci.ps1` from the repository root to rebuild Debug `AnyCPU` and
-`x64` sequentially and run the four default offline harnesses. This builds the
+`x64` sequentially and run the five default offline harnesses. This builds the
 application project without the installer and sends no input to the game.
+The harness runners share the compile-and-run recipe in
+[`tests/harness.ps1`](../tests/harness.ps1); a runner passes only its own replay
+options. `-BuildProject` builds the application first.
 See [Continuous integration](continuous-integration.md) for service configuration,
-the 27 grouped checks, local-only replays, and Sonar analysis limits.
+the 33 grouped checks, local-only replays, and Sonar analysis limits.
 
 ## Running a scan while debugging
 
@@ -43,6 +69,8 @@ The scanner needs a live Genshin Impact window. Practical setup:
 
 1. Run the game (windowed, 16:9/16:10, English) and stay on the Paimon menu.
 2. Launch the app **from Visual Studio** (`F5`) so breakpoints land in scanner/OCR threads.
+   A game started as administrator needs Visual Studio started as administrator as well,
+   because the debugged app inherits its privilege level.
 3. Breakpoints inside `ImageProcessorWorker` or scraper loops will freeze input automation while
    hit — stop the scan (`Enter`) before stepping for long, or the game menu may drift.
 
@@ -87,10 +115,30 @@ The artifact lookup regression harness runs without game input:
 ```
 
 It verifies complete set generation, the one-piece Prayer sets, and rejection
-of missing or ambiguous source data. Optional `-SourceDirectory` and
-`-CaptureDirectory` arguments replay saved 7.1 source files and the failed
+of missing or ambiguous source data. Optional `-SourceDirectory` replays a saved
+7.3 source dump (65 sets, 309 pieces); `-CaptureDirectory` replays the failed
 artifact-name captures numbered 246–257. The harness builds a temporary lookup
 in memory and leaves the application's cache and saved screenshots unchanged.
+
+The lookup updater regression harness runs without network access or game input:
+
+```powershell
+.\tests\run-lookup-update-tests.ps1
+```
+
+Its default checks feed synthetic upstream documents to the production updater and
+verify that a lookup directory keeps every table inside it, that empty documents never
+publish tables or advance `version.txt`, and that an interrupted download leaves existing
+tables and the version untouched. Pass `-SourceDirectory <saved dump directory>` to replay
+a saved 7.3 dump: the updater must generate Anastasya and Danica with their elements,
+weapon types and constellations, the 7.3 weapons and the Epochal Advent and Empyrean
+Sojourn sets, the constellation orders must match the talents upstream names, the startup
+repair must restore removed sets, and the scanner must recognize the generated entries
+(character headers, equipped-character names, artifact names and model validation). Add
+`-PreviousSourceDirectory <older dump>` and `-PreviousVersion` to generate from the older
+dump first and verify that the incremental update keeps every existing entry. A dump may
+keep upstream's `ExcelBinOutput/` and `TextMap/` folders or be a flat directory, and its
+replays are local-only like the other saved sources.
 
 During scans, every misread item is dumped with its screenshots into
 `logging/<weapons|artifacts|characters|materials>/`. These folders are the first place to look when
@@ -158,6 +206,17 @@ causes no roster movement; an unverified recovery still stops input.
 Constellation recognition uses the selected sidebar control and repeated ring
 edges, including colored glowing medallions. It does not depend on their titles
 or require every active ring to be white.
+Tests for white read each channel against the UI white of the same frame. The
+recognizer takes that white from the brightest text of the Mora counter and the
+three selectable sidebar tabs, and trusts a tint only when equally bright text
+agrees on it. Neutral captures keep the raw channel thresholds, so a normal
+display is unaffected. A display tint (night light, a blue-light filter, HDR
+output) scales every channel of the UI's white; issue #48 rendered it as
+(255,218,181), which hid each Constellation page below six activated rings and
+would have read every Activate button as absent. The selected tab, lock and ring
+tests, the white HUD text masks and the Activate button that ends the
+constellation count now follow the frame's white. Evidence logs report
+`display white=(r,g,b)` when a tint is applied.
 After three ordinary verification captures miss, the remaining bounded captures
 can use a more tolerant detector for the expected character pane or overlay.
 It requires two of three fresh frames to agree on the exact state, supported
@@ -213,6 +272,10 @@ also reuses one OCR engine for character, numeric and achievement reads, checks
 the character identity again, and verifies settings restoration on exceptions.
 This replay needs the saved character/achievement catalogs and achievement page
 alongside the failure captures; it opens no app and sends no game input.
+`-WhiteCaptureDirectory` replays saved character frames against a warm display
+tint; every frame must keep its screen identity, directly or through the
+tolerant second pass the controller uses. A capture that already carries a tint
+is reported with the white it was read against.
 
 ## Where to make common changes
 

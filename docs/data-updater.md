@@ -25,7 +25,7 @@ a GitLab repository of extracted Genshin Impact release data (the successor to t
 
 The updater needs to know which game version the local tables were generated for. Commit titles in
 `animegamedata2` follow the pattern `CNRELWin<major>.<minor>.<patch>_<build hashes>`
-(e.g. `CNRELWin7.1.0_R48379043_S48511369_D48533839`), so the version is parsed from the commit
+(e.g. `CNRELWin7.3.0_R50108615_S50111167_D50111167`), so the version is parsed from the commit
 title with the regex `\d+\.\d+\.\d+`.
 
 The latest commits are read from the repository's **Atom commit feed**
@@ -82,7 +82,9 @@ These are handled by the updater but worth knowing about:
 - **`WEAPON_CROSSBOW` exists only as placeholder data** (one unnamed template weapon; the Traveler
   rows are tagged with it). There is no crossbow class in-game, so the updater treats it as
   **sword** — the Traveler's actual weapon — until a real crossbow class ships. If a future game
-  version adds one, `Weapon.cs` and the updater's weapon-type mapping need a new case.
+  version adds one, `Weapon.cs` and the updater's weapon-type mapping need a new case. The 7.3
+  dump also carries two extra `AVATAR_FORMAL` Traveler rows tagged with it (10000134 and
+  10000135); they resolve to the existing `traveler` key and change nothing.
 - **Test avatars** (`Mannequin`/`Manekina`) are flagged `AVATAR_FORMAL` in the dumps but have no
   talents, so they fail generation and are skipped — which is the correct outcome.
 - **`TextMapEN.json`** in the new repo does **not** resolve the excel hashes (see note above);
@@ -101,7 +103,7 @@ This repair does not require a newer game version or a force-update confirmation
 
 The updater builds and validates the complete table in memory, then replaces the file atomically.
 Missing names, pieces, or slots fail the update and preserve the previous table. The current
-7.1 dump produces 63 enabled sets, including both previously missing sets.
+7.3 dump produces 65 enabled sets, including the sets added in 7.1 and 7.3.
 
 ## Traveler cache repair
 
@@ -118,6 +120,22 @@ the base Traveler entry; the Cryo form exports as `TravelerCryo`.
 Incomplete skill, talent or element data rejects generation and preserves the existing
 character table. A failed repair blocks the character scan with an update error instead
 of silently skipping unsupported Traveler forms.
+
+## Verifying a new game version
+
+`.\tests\run-lookup-update-tests.ps1 -SourceDirectory <saved dump>` runs this updater offline
+against a saved dump and checks that the tables it writes contain the release content below,
+that the constellation orders match the talents upstream names, and that the scanner
+recognizes the generated names. Add `-PreviousSourceDirectory <older dump>` to exercise the
+incremental update an existing installation performs. Without a dump the harness runs its
+default checks in CI with synthetic documents. See [Development](development.md).
+
+Game data **7.3** added Anastasya (Cryo, bow) and Danica (Electro, claymore), the weapons
+Silverdawn, Torrents of Spring, Blazing Lionfang and Starsealed Edict, and the Epochal Advent
+and Empyrean Sojourn sets. Both characters' C3 raises the Elemental Burst and C5 the
+Elemental Skill. A weapon or artifact equipped by a character that is missing from
+`characters.json` is rejected as an invalid equipped character, so a new character must be in
+the character table before the scanner can export their gear.
 
 ## Manual updates
 
