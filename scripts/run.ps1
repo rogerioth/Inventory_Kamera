@@ -42,7 +42,9 @@ if (-not $MSBuildPath -or -not (Test-Path -LiteralPath $MSBuildPath)) {
 # only fail the build on the locked executable.
 function Get-InstancePath($instance) {
     $path = $null
-    try { $path = $instance.Path } catch { }
+    try { $path = $instance.Path }
+    # Unreadable, as for an instance that runs as administrator: the limited query below is tried instead.
+    catch { $path = $null }
     if ($path) { return $path }
     if (-not ('ProcessImagePath' -as [type])) {
         Add-Type -TypeDefinition @'

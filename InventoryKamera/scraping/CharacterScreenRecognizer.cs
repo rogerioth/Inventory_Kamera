@@ -1099,35 +1099,6 @@ namespace InventoryKamera
             return new Geometry(frame).White;
         }
 
-        /// <summary>
-        /// Brightest plateau of the UI's white text. A display tint lowers some
-        /// channels of every white element alike, so an equally bright plateau
-        /// must agree on the tint before it is trusted; anything else keeps neutral white.
-        /// </summary>
-        private static UiWhite EstimateUiWhite(Bitmap frame, Geometry geometry)
-        {
-            var plateaus = new List<Color>();
-            foreach (Rectangle region in geometry.WhiteSourceRegions())
-            {
-                Color plateau;
-                if (TryReadWhitePlateau(frame, region, out plateau)) plateaus.Add(plateau);
-            }
-            if (plateaus.Count == 0) return UiWhite.Neutral;
-            Color reference = plateaus.OrderByDescending(Luma).First();
-            if (!IsPlausibleWhite(reference)) return UiWhite.Neutral;
-            int referenceHighest = Math.Max(reference.R, Math.Max(reference.G, reference.B));
-            foreach (Color plateau in plateaus)
-            {
-                // Warmer art below the white text is not a second white.
-                int highest = Math.Max(plateau.R, Math.Max(plateau.G, plateau.B));
-                if (highest >= referenceHighest - 3 && IsPlausibleWhite(plateau) && !SameTint(reference, plateau))
-                    return UiWhite.Neutral;
-            }
-            int lowest = Math.Min(reference.R, Math.Min(reference.G, reference.B));
-            // Slightly warm UI text is normal; only a clear channel imbalance is a tint.
-            return referenceHighest - lowest <= 24 ? UiWhite.Neutral : new UiWhite(reference.R, reference.G, reference.B);
-        }
-
         /// <summary>Median colour of a region's brightest text core; false for a dim region or a few stray pixels.</summary>
         private static bool TryReadWhitePlateau(Bitmap frame, Rectangle region, out Color white)
         {
@@ -1191,8 +1162,38 @@ namespace InventoryKamera
             {
                 this.frame = frame;
                 Wide = (double)frame.Width / frame.Height >= 1.7;
-                White = EstimateUiWhite(frame, this);
+                White = EstimateUiWhite(frame);
             }
+
+            /// <summary>
+            /// Brightest plateau of the UI's white text. A display tint lowers some
+            /// channels of every white element alike, so an equally bright plateau
+            /// must agree on the tint before it is trusted; anything else keeps neutral white.
+            /// </summary>
+            private UiWhite EstimateUiWhite(Bitmap frame)
+            {
+                var plateaus = new List<Color>();
+                foreach (Rectangle region in WhiteSourceRegions())
+                {
+                    Color plateau;
+                    if (TryReadWhitePlateau(frame, region, out plateau)) plateaus.Add(plateau);
+                }
+                if (plateaus.Count == 0) return UiWhite.Neutral;
+                Color reference = plateaus.OrderByDescending(Luma).First();
+                if (!IsPlausibleWhite(reference)) return UiWhite.Neutral;
+                int referenceHighest = Math.Max(reference.R, Math.Max(reference.G, reference.B));
+                foreach (Color plateau in plateaus)
+                {
+                    // Warmer art below the white text is not a second white.
+                    int highest = Math.Max(plateau.R, Math.Max(plateau.G, plateau.B));
+                    if (highest >= referenceHighest - 3 && IsPlausibleWhite(plateau) && !SameTint(reference, plateau))
+                        return UiWhite.Neutral;
+                }
+                int lowest = Math.Min(reference.R, Math.Min(reference.G, reference.B));
+                // Slightly warm UI text is normal; only a clear channel imbalance is a tint.
+                return referenceHighest - lowest <= 24 ? UiWhite.Neutral : new UiWhite(reference.R, reference.G, reference.B);
+            }
+
             /// <summary>
             /// Regions that hold the UI's white text: the Mora counter of every
             /// character screen and overlay, and the three selectable sidebar tabs.
