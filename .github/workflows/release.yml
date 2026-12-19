@@ -26,6 +26,7 @@ jobs:
     outputs:
       commit: ${{ steps.version.outputs.commit }}
       version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.circle.outputs.build }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -49,12 +50,13 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "commit=$RELEASE_COMMIT" >> "$GITHUB_OUTPUT"
       - name: Wait for the exact master build and quality gate
+        id: circle
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           RELEASE_COMMIT: ${{ steps.version.outputs.commit }}
         with:
           script: |
-            const { circleBuildNumber, verifyCircleBuild } = require('./scripts/release-policy.cjs');
+            const { circleBuildLocator, fetchCircleBuild } = require('./scripts/release-policy.cjs');
             const { owner, repo } = context.repo;
             const sha = process.env.RELEASE_COMMIT;
             const requiredContext = 'ci/circleci: Windows build and offline checks';
@@ -62,11 +64,10 @@ jobs:
               const { data } = await github.rest.repos.getCombinedStatusForRef({ owner, repo, ref: sha });
               const status = data.statuses.find(item => item.context === requiredContext);
               if (status?.state === 'success') {
-                const number = circleBuildNumber(status.target_url, owner, repo);
-                const response = await fetch(`https://circleci.com/api/v1.1/project/github/${owner}/${repo}/${number}`);
-                if (!response.ok) throw new Error(`CircleCI verification returned HTTP ${response.status}.`);
-                verifyCircleBuild(await response.json(), sha, owner, repo);
+                // The status links to the CircleCI job; the policy resolves it to this commit's successful master build.
+                const { number } = await fetchCircleBuild(circleBuildLocator(status.target_url, owner, repo), owner, repo, sha);
                 core.info(`CircleCI build ${number} validated ${sha}, including the Sonar quality gate.`);
+                core.setOutput('build', String(number));
                 return;
               }
               if (status && ['failure', 'error'].includes(status.state)) {
@@ -128,6 +129,7 @@ jobs:
         env:
           RELEASE_COMMIT: ${{ needs.verify.outputs.commit }}
           RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          RELEASE_BUILD: ${{ needs.verify.outputs.build }}
         with:
           script: |
             const fs = require('node:fs');
@@ -137,16 +139,15 @@ jobs:
             const version = process.env.RELEASE_VERSION;
             const tag = `v${version}`;
             if (!/^[a-f0-9]{40}$/.test(sha) || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid release identity.');
-            // A CI rerun may have changed the result while packaging was running.
+            // A CI rerun may have changed the result while packaging was running. The status must
+            // still pass, and the build the verify job resolved from its link must still validate.
             const status = (await github.rest.repos.getCombinedStatusForRef({ owner, repo, ref: sha })).data.statuses
               .find(item => item.context === 'ci/circleci: Windows build and offline checks');
-            const target = status && new URL(status.target_url);
-            const prefix = `/gh/${owner}/${repo}/`;
-            if (status?.state !== 'success' || target.origin !== 'https://circleci.com' ||
-                !target.pathname.startsWith(prefix) || !/^\d+$/.test(target.pathname.slice(prefix.length))) {
+            const number = Number(process.env.RELEASE_BUILD);
+            if (status?.state !== 'success' || !Number.isSafeInteger(number) || number < 1) {
               throw new Error('The exact master commit no longer has a successful CircleCI result.');
             }
-            const response = await fetch(`https://circleci.com/api/v1.1/project/github/${owner}/${repo}/${target.pathname.slice(prefix.length)}`);
+            const response = await fetch(`https://circleci.com/api/v1.1/project/github/${owner}/${repo}/${number}`);
             if (!response.ok) throw new Error(`CircleCI verification returned HTTP ${response.status}.`);
             const build = await response.json();
             if (build.status !== 'success' || build.branch !== 'master' || build.vcs_revision !== sha ||

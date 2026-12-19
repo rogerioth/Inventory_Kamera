@@ -70,6 +70,9 @@ The workflow is defined in
    source SHA and verifies the required `ci/circleci: Windows build and offline checks`
    GitHub status. This includes the normal offline checks and trusted-branch Sonar
    gate. It does not reuse the PR head's result for a different merge commit.
+   The status links to the CircleCI job it ran; the workflow follows that link
+   through CircleCI's API and confirms that the job's build succeeded for this
+   exact commit on `master`.
 3. A read-only Windows build job runs
    [`scripts/build-release.ps1`](../scripts/build-release.ps1) to rebuild the
    application as Release `x64` and validate the distribution contents. The job
@@ -125,6 +128,10 @@ A failed, missing, or timed-out CircleCI build blocks publication. Inspect the
 exact commit's [CircleCI pipeline](https://app.circleci.com/pipelines/github/rogerioth/Inventory_Kamera)
 and Sonar result first. Fix a source failure through a new PR; the next successful
 merge gets its own version. Skipped versions from failed commits are expected.
+A green build whose release stops in *Verify master and CircleCI* points at the
+status link or its lookup in
+[`scripts/release-policy.cjs`](../scripts/release-policy.cjs); repair it through
+a new PR as well.
 For a transient service failure, rerun the failed CircleCI build on the same SHA,
 then rerun the release workflow.
 
