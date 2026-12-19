@@ -22,6 +22,10 @@ The first token-backed PR analysis also passed its quality gate and published
    material-quantity, and lookup-update harnesses against the x64 output: **33 grouped
    checks**.
 
+The achievement, character-navigation, artifact-database and lookup-update runners
+share one compile-and-run recipe, [`tests/harness.ps1`](../tests/harness.ps1). A
+runner names its harness and passes its own replay options.
+
 Checkout explicitly uses `method: full`. CircleCI's default blobless checkout
 can omit historical file contents needed by Sonar's Git blame reader, causing
 `MissingObjectException: Missing blob` during a full project scan. See the
@@ -84,6 +88,10 @@ The analysis step after the baseline checks runs
 upload results. This is the C# analysis path described in Sonar's
 [scanner documentation](https://docs.sonarsource.com/sonarqube-cloud/analyzing-source-code/scanners/sonarscanner-for-dotnet/using).
 No CircleCI Sonar orb is used, and automatic analysis must remain off.
+The analysis covers the PowerShell scripts next to the C# sources, so the new-code
+conditions apply to them too. A step copied between scripts fails the duplication
+condition like copied C#; a step that more than one script needs belongs in a shared
+file such as `tests/harness.ps1`.
 The tool manifest pins SonarScanner for .NET to version **11.3.0**. The script
 checks the PR repository, branch, and head commit before uploading an analysis.
 

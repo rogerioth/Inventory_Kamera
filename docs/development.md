@@ -57,6 +57,9 @@ and the first text-map download is tens of megabytes.
 Run `.\tests\run-ci.ps1` from the repository root to rebuild Debug `AnyCPU` and
 `x64` sequentially and run the five default offline harnesses. This builds the
 application project without the installer and sends no input to the game.
+The harness runners share the compile-and-run recipe in
+[`tests/harness.ps1`](../tests/harness.ps1); a runner passes only its own replay
+options. `-BuildProject` builds the application first.
 See [Continuous integration](continuous-integration.md) for service configuration,
 the 33 grouped checks, local-only replays, and Sonar analysis limits.
 

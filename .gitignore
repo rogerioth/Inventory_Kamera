@@ -61,6 +61,7 @@ Generated\ Files/
 !/tests/run-character-navigation-tests.ps1
 !/tests/LookupUpdateTests.cs
 !/tests/run-lookup-update-tests.ps1
+!/tests/harness.ps1
 !/tests/run-ci.ps1
 !/tests/run-sonar-analysis.ps1
 
