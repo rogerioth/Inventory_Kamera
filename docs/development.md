@@ -39,6 +39,15 @@ Clone, then pick one of these:
   running from the same output folder blocks the build: close it, or pass
   `-CloseRunning` to let the script stop it first.
 
+  The app starts **as administrator**: Windows asks for permission with a UAC prompt
+  before it opens, unless the shell is already elevated. Genshin started as
+  administrator (for example through *Run as administrator* on its launcher) only
+  accepts clicks and keys from a program of the same privilege level, so an
+  unelevated scan stops with *"The cursor could not reach the game"*. The build itself
+  runs with the shell's privileges. An instance this script started is elevated as
+  well: `-CloseRunning` asks for permission once more to stop it. Declining a prompt
+  stops the script.
+
 The first run of the built app generates `inventorylists/` by pulling game data from
 [animegamedata2](https://gitlab.com/Dimbreath/animegamedata2) — an internet connection is required
 and the first text-map download is tens of megabytes.
@@ -57,6 +66,8 @@ The scanner needs a live Genshin Impact window. Practical setup:
 
 1. Run the game (windowed, 16:9/16:10, English) and stay on the Paimon menu.
 2. Launch the app **from Visual Studio** (`F5`) so breakpoints land in scanner/OCR threads.
+   A game started as administrator needs Visual Studio started as administrator as well,
+   because the debugged app inherits its privilege level.
 3. Breakpoints inside `ImageProcessorWorker` or scraper loops will freeze input automation while
    hit — stop the scan (`Enter`) before stepping for long, or the game menu may drift.
 
