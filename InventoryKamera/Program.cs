@@ -74,11 +74,13 @@ namespace InventoryKamera
 			};
 
 			// Feeds the in-app log panel on the main window; same levels as the
-			// main log file so the panel mirrors what gets written to disk.
+			// main log file so the panel mirrors what gets written to disk. The
+			// layout is the message alone: time and level are read from the event
+			// and drawn by the panel.
 			var uiLog = new global::InventoryKamera.ui.UiLogTarget
 			{
 				Name = "uilog",
-				Layout = "${date:format=HH\\:mm\\:ss}  ${level:uppercase=true:padding=-5}  ${message:withexception=true}",
+				Layout = "${message:withexception=true}",
 			};
 
 			config.AddRule(LogLevel.Debug, LogLevel.Fatal, logConsole);

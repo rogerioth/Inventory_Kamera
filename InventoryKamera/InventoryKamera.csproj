@@ -186,6 +186,33 @@
       <DependentUpon>MainForm.cs</DependentUpon>
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="ui\main\LogView.cs">
+      <SubType>Component</SubType>
+    </Compile>
+    <Compile Include="ui\main\MainForm.Tooltips.cs">
+      <DependentUpon>MainForm.cs</DependentUpon>
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="ui\main\MainForm.Menu.cs">
+      <DependentUpon>MainForm.cs</DependentUpon>
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="ui\main\ResultTree.cs">
+      <SubType>Component</SubType>
+    </Compile>
+    <Compile Include="ui\main\ScanResultsForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="ui\main\AboutBox.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="ui\main\SavedScanForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="ui\ScanResults.cs" />
+    <Compile Include="ui\SavedScans.cs" />
+    <Compile Include="ui\UiScale.cs" />
+    <Compile Include="ui\WebLink.cs" />
     <Compile Include="data\InventoryKamera.cs" />
     <Compile Include="data\OCRImageCollection.cs" />
     <Compile Include="data\Inventory.cs" />

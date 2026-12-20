@@ -29,5 +29,25 @@ namespace InventoryKamera
 
             return level <= maxLevel ? bounds.Length : 0;
         }
+
+        // The bounds Character and Weapon pass; the two helpers below work from an export alone.
+        private static readonly int[] Bounds = { 20, 40, 50, 60, 70, 80 };
+
+        /// <summary>
+        /// The tier for a level and its ascended flag.
+        /// </summary>
+        internal static int AscensionOf(int level, bool ascended, int maxLevel)
+        {
+            return FromLevel(level, ascended, Bounds, maxLevel);
+        }
+
+        /// <summary>
+        /// True when an export's ascension tier is above what its level alone gives: the item
+        /// was ascended at a bound level. An export keeps the tier, not the flag.
+        /// </summary>
+        internal static bool AscendedAt(int level, int ascension, int maxLevel)
+        {
+            return ascension > FromLevel(level, false, Bounds, maxLevel);
+        }
     }
 }

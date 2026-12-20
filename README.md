@@ -30,7 +30,22 @@ The exported file works out of the box with popular tools such as
 
 The scanner keeps its settings, progress, previews, and output controls together
 in a resizable window. **Show Logs** expands the scan log below the controls;
-errors open it automatically and select the Errors filter.
+errors open it automatically and select the Errors filter. The log follows its
+newest line until you scroll up to read, and a button over it returns to the end.
+Hover any control — the preview images included — for an explanation of what it does
+or shows.
+
+**Scan Results** (**View → Scan Results**, `Ctrl+R`, or **View Results…** in the
+Output section) shows the last scan as a tree: characters with their levels, constellations,
+talents and equipped gear, the other weapons, artifacts by set, development
+items, materials with their counts, and achievements by category, each line with its
+rarity stars and stats at a glance. Type a few words to filter the list, hide categories
+with the **Show:** boxes, read the selected entry in the pane below, and copy the filtered
+list to the clipboard. **Open scan…** lists the scans saved in the output folder by
+**File → Export Scanned Data**, newest first with their time and size, and shows the chosen
+one the same way; a banner over the list says which saved scan is on view and returns to the
+current scan. The window remembers its size and position. **Help → About**
+lists the version, build, and game data you are running.
 
 ## Download
 
@@ -82,8 +97,8 @@ The game must also meet these settings before scanning:
 3. Leave the game sitting on the **Paimon menu** and click **Scan**.
 4. Do not touch the mouse or keyboard while the scan runs. Press `Enter` at any time to cancel;
    you can then use **Export Scanned Data** to save what was collected so far.
-5. When the scan finishes, use **Open Export Folder** to find your `.json` file and import it
-   into your tool of choice.
+5. When the scan finishes, look over what was found in **Scan Results** (`Ctrl+R`), then use
+   **Open Export Folder** to find your `.json` file and import it into your tool of choice.
 
 Inventory Kamera only reads the screen and sends menu-navigation keystrokes — it never modifies the
 game. See [docs/scanning-pipeline.md](docs/scanning-pipeline.md) for how that works under the hood.

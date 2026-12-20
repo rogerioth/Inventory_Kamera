@@ -425,7 +425,9 @@ namespace InventoryKamera
             AddCell(grid, FileSelectButton, 1, 1, 1, true);
             FileSelectButton.Height = 29;
             var actions = Flow("ExportActions");
-            foreach (var button in new[] { button1, ManualExportButton })
+            viewResultsButton = new Button { Name = "ViewResultsButton", Text = "View Results…", AccessibleName = "View scan results" };
+            viewResultsButton.Click += (sender, args) => ShowScanResults();
+            foreach (var button in new[] { button1, viewResultsButton, ManualExportButton })
             {
                 button.AutoSize = true;
                 button.Height = 29;
@@ -434,7 +436,8 @@ namespace InventoryKamera
                 actions.Controls.Add(button);
             }
             button1.TabIndex = 0;
-            ManualExportButton.TabIndex = 1;
+            viewResultsButton.TabIndex = 1;
+            ManualExportButton.TabIndex = 2;
             grid.Controls.Add(actions, 0, 2);
             grid.SetColumnSpan(actions, 2);
             group.Controls.Add(grid);

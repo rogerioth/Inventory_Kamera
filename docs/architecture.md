@@ -66,7 +66,10 @@ flowchart TB
 `MainForm` owns the scan lifecycle: it validates settings, spawns the scanner thread, registers the
 `Enter` stop hotkey, and relays progress to the status controls. It never talks to the game window
 directly. `ExecutablesForm` manages custom keybinds. `UserInterface` is a small static helper the
-scanner thread uses to marshal updates back onto the UI thread.
+scanner thread uses to marshal updates back onto the UI thread. `ScanResultsForm` shows a
+finished scan as a filterable tree; `ScanSnapshot` (`ui/ScanResults.cs`) builds it from the same
+`InventoryKamera` data that is exported, between scans only, since the scanner writes to it from
+worker threads.
 
 ### Game automation — `game/Navigation.cs`
 
