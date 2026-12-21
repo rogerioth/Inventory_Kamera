@@ -134,7 +134,7 @@ namespace InventoryKamera
             fileColumn.Text = HeaderText[3];
             fileColumn.Width = UiScale.Px(300);
             list.Columns.AddRange(new[] { savedColumn, sizeColumn, contentsColumn, fileColumn });
-            list.SelectedIndexChanged += (sender, args) => Preview(Picked);
+            list.SelectedIndexChanged += (sender, args) => _ = Preview(Picked);
             // A double-click, or Enter on a line, opens it.
             list.ItemActivate += (sender, args) => Open();
             list.ColumnClick += (sender, args) => Order(args.Column);
@@ -265,7 +265,7 @@ namespace InventoryKamera
             openFolderLink.Enabled = exists;
             if (list.Items.Count == 0)
             {
-                Preview(null);
+                _ = Preview(null);
                 return;
             }
             ListViewItem again = before == null ? null : list.Items.OfType<ListViewItem>().FirstOrDefault(item => Same(item.Tag as SavedScan, before));
@@ -279,7 +279,7 @@ namespace InventoryKamera
 
         // Reads the picked scan in the background and says what it holds. A line picked while an
         // earlier one is still being read is the one that counts.
-        private async void Preview(SavedScan scan)
+        private async Task Preview(SavedScan scan)
         {
             if (ReferenceEquals(scan, previewed)) return;
             previewed = scan;

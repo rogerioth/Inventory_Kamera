@@ -164,6 +164,10 @@ namespace InventoryKamera.ui
     /// </summary>
     internal static class Outline
     {
+        // Two points less than a thousandth of the box apart are the same point: the outlines
+        // give their places to two decimals at most. An arc that ends where it begins is left out.
+        private const float SamePoint = 0.001f;
+
         public static GraphicsPath Read(string text)
         {
             var path = new GraphicsPath(FillMode.Winding);
@@ -297,7 +301,7 @@ namespace InventoryKamera.ui
         private static void Arc(GraphicsPath path, float fromX, float fromY, float radiusX, float radiusY, float turn, bool large, bool clockwise,
             float toX, float toY)
         {
-            if (fromX == toX && fromY == toY) return;
+            if (Math.Abs(fromX - toX) < SamePoint && Math.Abs(fromY - toY) < SamePoint) return;
             radiusX = Math.Abs(radiusX);
             radiusY = Math.Abs(radiusY);
             // A radius of nothing is a straight line.
