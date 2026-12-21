@@ -74,6 +74,88 @@ The scanner needs a live Genshin Impact window. Practical setup:
 3. Breakpoints inside `ImageProcessorWorker` or scraper loops will freeze input automation while
    hit — stop the scan (`Enter`) before stepping for long, or the game menu may drift.
 
+## Scan Results, menus and About
+
+**View → Scan Results** (`Ctrl+R`, or **View Results…** in the Output section)
+opens a resizable window that lists what the last finished scan collected:
+characters with level, constellation and talents, the weapons and artifacts
+equipped on them, the other weapons, the other artifacts by set, character
+development items, materials with their counts, and achievements by category.
+
+- `ui/ScanResults.cs` builds the list from the facts of a scan
+  (`ScanSnapshot.FromFacts`) and selects the lines that match a query
+  (`ScanSnapshot.Select`). The facts come from the `InventoryKamera` data object
+  (`ScanSnapshot.Capture`) or from a saved export; the lines are made the same way
+  from either. It has no UI, so its naming and filtering rules are plain code.
+- `ui/main/ResultTree.cs` holds the filter box and the tree. The tree is
+  owner-drawn: a shape before each line (one per group and per kind of item, the
+  element for a character, a folder for a set), rarity stars drawn as shapes in
+  the rarity's color, a lock in place of the word "locked", and the facts of each
+  line right-aligned. The whole line answers the pointer, as in a file list: a
+  click, a double-click and a right-click go to the line under it wherever across
+  it they land (`FullRowSelect` keeps the control's own hit test in step, and
+  `WndProc` makes the fold follow). It is double-buffered (`TVS_EX_DOUBLEBUFFER`)
+  and repaints only the line the pointer leaves and the one it enters — it used
+  to repaint the whole list on every move of the pointer, which blinked. A line
+  folded by the reader stays folded; one folded only because a group above it was
+  folded is opened again with it (`openLines`), which the control forgets by
+  itself. A folded line keeps a single placeholder node that is filled in
+  `OnBeforeExpand`, because the native tree view lays out every line it holds at
+  once — thousands of them cost seconds. **Expand all** and **Collapse all**
+  rebuild the list instead.
+- `ui/Icons.cs` and `ui/IconShapes.cs` hold the shapes of Font Awesome Free 6.7.2
+  as their SVG outlines and draw them as vectors (`Glyph.Draw`), so they are sharp
+  at any size and need no font file beside the program. The filter box, the
+  commands and the **Show:** boxes use the same shapes. Icons: CC BY 4.0,
+  Copyright 2024 Fonticons, Inc. — the credit is in the About box and the README.
+- `ui/main/ScanResultsForm.cs` is the window: the filter and the commands with
+  icons, **Show:** boxes that stay pressed while a group is shown, the details of
+  the selected line as a two-column table, status line and the context menu. The
+  table (`DetailList`) fits its columns when it is placed at a new size, before
+  the control works out its scroll bars, so it scrolls up and down only. The
+  window stores its size and position in the `ResultsWindowBounds` setting.
+- `ui/main/CommandButton.cs` draws the commands and the **Show:** boxes in full
+  (`CommandButton`, `CommandBox`): a flat face with round corners, the name, and a
+  shape centred on the line of the name, a set distance before it. They are not
+  left to their controls with a picture and a text: a button and a check box in
+  button appearance each place the two by a rule of their own, which put the
+  shapes off the line of the names. A shape is placed by where its strokes begin
+  and end (`Glyph.Ink`), so that a narrow one and a wide one stand the same way.
+- `ui/main/MainForm.Menu.cs` builds the menu bar (File, View, Scan, Options,
+  Help) and keeps the scan command, the Export item and the results window in
+  step with the scanner through `ScanStateChanged`.
+
+The filter matches every word typed against a line's name and details (all must
+match); a line that matches itself is shown whole with everything below it,
+otherwise only the matching lines below it are kept under their headings.
+When more than 60 artifacts were scanned, the sets start folded.
+
+The window reads the scanner's data only between scans — the scanner appends to
+its lists from worker threads — and takes a new snapshot when a scan ends.
+Windows created in code are not scaled by the designer, so they size themselves
+through `ui/UiScale.cs` (`UiScale.Px`); fonts stay in points.
+
+**Open scan…** lists the scans saved in the output folder:
+
+- `ui/SavedScans.cs` lists them (`SavedScans.List`) and reads one back
+  (`SavedScans.Load`). An export writes a `genshinData_GOOD_…` file and four
+  achievement files within a moment of each other; files whose names lie within a
+  minute of each other are one scan. They are listed newest first, the report
+  standing for the achievement files (paimon.moe's file for older exports).
+  GOOD keeps no rarity for a weapon, so a saved scan shows no stars on weapons
+  and no R1; it also keeps one list of materials, where the scanner has two.
+- `ui/main/SavedScanForm.cs` is the window that lists them by time, size,
+  contents and file, says what the selected one holds (read in the background),
+  and opens it. Columns sort by a click on their heading.
+- While a saved scan is on view the results window keeps it, whatever the scanner
+  does, until **Back to the current scan**.
+
+**Help → About** (`ui/main/AboutBox.cs`) reads its facts when it opens: build
+number, game data version (`DatabaseManager.LocalVersion`), .NET Framework
+release, and the Windows version through `RtlGetVersion`, because
+`Environment.OSVersion` reports 6.2 without a compatibility manifest. Its links
+go through `ui/WebLink.cs`.
+
 ## Logging
 
 NLog is configured in `Program.ConfigureLogging()`:
@@ -83,11 +165,20 @@ NLog is configured in `Program.ConfigureLogging()`:
 - `logging/archives/` — rotated archives (4 kept)
 
 The main window's **Show Logs** checkbox opens a resizable log panel below the
-scanner. Filter by Info, Warnings, or Errors, turn auto-scroll on or off, copy
-the visible messages, or clear the display. Any Error or Fatal message opens
-the panel and selects Errors automatically. Clearing the display or starting
-a new scan leaves the file logs intact. The panel keeps the most recent 2,000
-entries (up to 500,000 characters); the files retain the full diagnostics.
+scanner. Each line shows the time, a message type and the text: warnings carry an
+amber chip and errors a red one. The header counts the lines shown. Filter by
+Info, Warnings, or Errors, copy the visible messages, or clear the display; a
+right-click menu offers the same actions. Any Error or Fatal message opens the
+panel and selects Errors automatically. Clearing the display or starting a new
+scan leaves the file logs intact. The panel keeps the most recent 2,000 entries
+(up to 500,000 characters); the files retain the full diagnostics.
+
+**Auto-scroll** follows the newest line only while the last line is in view.
+Scrolling up — wheel, scrollbar or keys, without clicking into the log first —
+pauses following and keeps the reader's place and selection while lines keep
+arriving; a **new lines** button over the log returns to the end, as does
+scrolling back to the bottom. Lines are appended in place instead of redrawing
+the text, so the view does not flicker while a scan logs heavily.
 
 Scan messages group character and inventory tasks with indented steps and
 `[FAILURE]` details. Equipment OCR workers include item IDs because their
@@ -287,6 +378,9 @@ is reported with the white it was read against.
 | Add a menu/screen the scanner can walk | Subclass `scraping/InventoryScraper.cs` |
 | Export format drift | `data/GOOD.cs` |
 | Keybind handling | `game/Navigation.cs`, `ui/ExecutablesForm.cs` |
+| A line of the Scan Results window (name, facts, grouping) | `ui/ScanResults.cs`; its drawing in `ui/main/ResultTree.cs` |
+| The list of saved scans: what counts as one, how it is read | `ui/SavedScans.cs`; the window that lists them: `ui/main/SavedScanForm.cs` |
+| A menu command | `ui/main/MainForm.Menu.cs` |
 | Game data upstream moves again | URLs in `data/DatabaseManager.cs` and [docs/data-updater.md](data-updater.md) |
 
 ## Conventions

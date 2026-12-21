@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
@@ -9,10 +10,40 @@ namespace InventoryKamera.ui
 {
     public partial class ExecutablesForm : Form
     {
+        private ToolTip tips;
+
         public ExecutablesForm()
         {
             InitializeComponent();
             InitializeResponsiveLayout();
+            InitializeTooltips();
+        }
+
+        // The two lists look alike but do different things, so each control explains itself.
+        private void InitializeTooltips()
+        {
+            if (components == null) components = new Container();
+            tips = new ToolTip(components)
+            {
+                AutoPopDelay = 30000,
+                InitialDelay = 400,
+                ReshowDelay = 100,
+                ShowAlways = true
+            };
+            string running =
+                "Programs that are running right now. Start the game first, select its entry here,\n" +
+                "then click Add Selected.";
+            string game =
+                "Programs that Inventory Kamera treats as Genshin Impact. It looks for a window belonging\n" +
+                "to one of them when a scan starts (GenshinImpact and YuanShen by default).\n" +
+                "Keep only the game here: another entry can make the scanner attach to the wrong window.";
+            tips.SetToolTip(ProcessLabel, running);
+            tips.SetToolTip(ProcessListBox, running);
+            tips.SetToolTip(ExecutableLabel, game);
+            tips.SetToolTip(ExecutableListBox, game);
+            tips.SetToolTip(AddButton, "Treat the selected program as the game.");
+            tips.SetToolTip(RemoveButton, "Stop treating the selected program as the game.");
+            tips.SetToolTip(DoneButton, "Close this window. Changes take effect immediately.");
         }
 
         private void InitializeResponsiveLayout()

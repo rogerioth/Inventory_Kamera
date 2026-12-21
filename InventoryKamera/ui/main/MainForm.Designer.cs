@@ -86,7 +86,7 @@
             this.characterSlot1KeyToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.slot1StripTextBox = new System.Windows.Forms.ToolStripTextBox();
             this.DatabaseUpdateMenuItem = new System.Windows.Forms.ToolStripMenuItem();
-            this.toolStripMenuItem1 = new System.Windows.Forms.ToolStripMenuItem();
+            this.openExportFolderMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.updateExecutablesToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.label2 = new System.Windows.Forms.Label();
             this.label3 = new System.Windows.Forms.Label();
@@ -97,9 +97,7 @@
             this.button1 = new System.Windows.Forms.Button();
             this.label1 = new System.Windows.Forms.Label();
             this.label4 = new System.Windows.Forms.Label();
-            this.equipWeaponToolTip = new System.Windows.Forms.ToolTip(this.components);
             this.EquipWeaponsCheckBox = new System.Windows.Forms.CheckBox();
-            this.equipArtifactsToolTip = new System.Windows.Forms.ToolTip(this.components);
             this.EquipArtifactsCheckBox = new System.Windows.Forms.CheckBox();
             this.screenshotsToolTip = new System.Windows.Forms.ToolTip(this.components);
             this.LogScreenshotsCheckBox = new System.Windows.Forms.CheckBox();
@@ -639,10 +637,11 @@
             // fileToolStripMenuItem
             // 
             this.fileToolStripMenuItem.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] {
+            this.openExportFolderMenuItem,
             this.Quit_MenuItem});
             this.fileToolStripMenuItem.Name = "fileToolStripMenuItem";
             this.fileToolStripMenuItem.Size = new System.Drawing.Size(37, 20);
-            this.fileToolStripMenuItem.Text = "File";
+            this.fileToolStripMenuItem.Text = "&File";
             // 
             // Quit_MenuItem
             // 
@@ -658,11 +657,10 @@
             this.characterScreenToolStripMenuItem,
             this.characterSlot1KeyToolStripMenuItem,
             this.DatabaseUpdateMenuItem,
-            this.toolStripMenuItem1,
             this.updateExecutablesToolStripMenuItem});
             this.keysToolStripMenuItem.Name = "keysToolStripMenuItem";
             this.keysToolStripMenuItem.Size = new System.Drawing.Size(61, 20);
-            this.keysToolStripMenuItem.Text = "Options";
+            this.keysToolStripMenuItem.Text = "&Options";
             // 
             // inventoryToolStripMenuItem
             // 
@@ -731,12 +729,12 @@
             this.DatabaseUpdateMenuItem.Text = "Update Lookup Tables";
             this.DatabaseUpdateMenuItem.Click += new System.EventHandler(this.DatabaseUpdateMenuItem_Click);
             // 
-            // toolStripMenuItem1
+            // openExportFolderMenuItem
             // 
-            this.toolStripMenuItem1.Name = "toolStripMenuItem1";
-            this.toolStripMenuItem1.Size = new System.Drawing.Size(190, 22);
-            this.toolStripMenuItem1.Text = "Open Export Folder";
-            this.toolStripMenuItem1.Click += new System.EventHandler(this.ExportFolderMenuItem_Click);
+            this.openExportFolderMenuItem.Name = "openExportFolderMenuItem";
+            this.openExportFolderMenuItem.Size = new System.Drawing.Size(190, 22);
+            this.openExportFolderMenuItem.Text = "Open Export Folder";
+            this.openExportFolderMenuItem.Click += new System.EventHandler(this.ExportFolderMenuItem_Click);
             // 
             // updateExecutablesToolStripMenuItem
             // 
@@ -831,7 +829,6 @@
             this.EquipWeaponsCheckBox.Size = new System.Drawing.Size(102, 17);
             this.EquipWeaponsCheckBox.TabIndex = 99;
             this.EquipWeaponsCheckBox.Text = "Equip Weapons";
-            this.equipWeaponToolTip.SetToolTip(this.EquipWeaponsCheckBox, "Keeps weapons equipped to characters in export");
             this.EquipWeaponsCheckBox.UseVisualStyleBackColor = true;
             // 
             // EquipArtifactsCheckBox
@@ -845,11 +842,11 @@
             this.EquipArtifactsCheckBox.Size = new System.Drawing.Size(94, 17);
             this.EquipArtifactsCheckBox.TabIndex = 98;
             this.EquipArtifactsCheckBox.Text = "Equip Artifacts";
-            this.equipArtifactsToolTip.SetToolTip(this.EquipArtifactsCheckBox, "Keeps artifacts equipped to characters in export");
             this.EquipArtifactsCheckBox.UseVisualStyleBackColor = true;
             // 
             // screenshotsToolTip
             // 
+            this.screenshotsToolTip.AutoPopDelay = 15000;
             this.screenshotsToolTip.ToolTipIcon = System.Windows.Forms.ToolTipIcon.Warning;
             // 
             // LogScreenshotsCheckBox
@@ -875,7 +872,6 @@
             this.wandererNameTextBox.TabIndex = 105;
             this.wandererNameTextBox.Text = global::InventoryKamera.Properties.Settings.Default.WandererName;
             this.wandererNameTextBox.TextChanged += new System.EventHandler(this.ValidateCustomName);
-            this.wandererNameTextBox.MouseHover += new System.EventHandler(this.DisplayCustomNameTooltip);
             this.wandererNameTextBox.ParentChanged += new System.EventHandler(this.ValidateCustomName);
             // 
             // travelerNameTextBox
@@ -887,7 +883,6 @@
             this.travelerNameTextBox.TabIndex = 101;
             this.travelerNameTextBox.Text = global::InventoryKamera.Properties.Settings.Default.TravelerName;
             this.travelerNameTextBox.TextChanged += new System.EventHandler(this.ValidateCustomName);
-            this.travelerNameTextBox.MouseHover += new System.EventHandler(this.DisplayCustomNameTooltip);
             this.travelerNameTextBox.ParentChanged += new System.EventHandler(this.ValidateCustomName);
             // 
             // numericUpDown1
@@ -1212,7 +1207,7 @@
 		private System.Windows.Forms.Label label2;
 		private System.Windows.Forms.NumericUpDown ArtifactRarityControl;
 		private System.Windows.Forms.Label label3;
-		private System.Windows.Forms.ToolStripMenuItem toolStripMenuItem1;
+		private System.Windows.Forms.ToolStripMenuItem openExportFolderMenuItem;
         private System.Windows.Forms.FolderBrowserDialog folderBrowserDialog1;
         private System.Windows.Forms.Label MinimumWeaponLevelLabel;
         private System.Windows.Forms.Label MinimumArtifactLevelLabel;
@@ -1227,8 +1222,6 @@
         private System.Windows.Forms.Label label1;
         private System.Windows.Forms.Label label4;
         private System.Windows.Forms.TextBox wandererNameTextBox;
-        private System.Windows.Forms.ToolTip equipWeaponToolTip;
-        private System.Windows.Forms.ToolTip equipArtifactsToolTip;
         private System.Windows.Forms.ToolTip screenshotsToolTip;
         private System.Windows.Forms.ToolStripMenuItem updateExecutablesToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem characterSlot1KeyToolStripMenuItem;

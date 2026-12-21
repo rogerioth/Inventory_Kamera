@@ -88,7 +88,7 @@ namespace InventoryKamera
             var options = menuStrip1.Items.Cast<ToolStripItem>().OfType<ToolStripMenuItem>()
                 .FirstOrDefault(item => item.Text.Replace("&", "").Equals("Options", StringComparison.OrdinalIgnoreCase));
             if (options == null) return;
-            var update = new ToolStripMenuItem("Update Achievement Catalog");
+            var update = new ToolStripMenuItem("Update Achievement Catalog") { Name = "UpdateAchievementCatalogMenuItem" };
             update.Click += async (sender, args) =>
             {
                 if (running) return;

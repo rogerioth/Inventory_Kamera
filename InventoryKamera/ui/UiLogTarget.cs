@@ -5,22 +5,62 @@ using NLog.Targets;
 
 namespace InventoryKamera.ui
 {
-    /// <summary>A rendered log entry, including its severity and ordering.</summary>
+    /// <summary>A rendered log entry: when it was logged, its severity, and the text.</summary>
     public sealed class UiLogEntry
     {
-        internal UiLogEntry(long sequence, LogLevel level, string text, bool isReset = false)
+        /// <summary>Width of the level column (INFO, WARN, ERROR...), right-padded.</summary>
+        public const int LevelTagWidth = 5;
+
+        internal UiLogEntry(long sequence, LogLevel level, DateTime timestamp, string message, bool isReset = false)
         {
             Sequence = sequence;
             Level = level;
-            Text = text;
+            Timestamp = timestamp;
+            Message = message;
             IsReset = isReset;
+            Text = isReset ? string.Empty : FormatText(timestamp, level, message);
         }
 
         public long Sequence { get; }
+
+        /// <summary>Null for the reset entry that clears the display.</summary>
         public LogLevel Level { get; }
+
+        public DateTime Timestamp { get; }
+
+        /// <summary>The formatted message including any exception.</summary>
+        public string Message { get; }
+
+        /// <summary>The complete line, time and level included, as shown and copied.</summary>
         public string Text { get; }
+
         public bool IsReset { get; }
         public bool IsError => !IsReset && Level.Ordinal >= LogLevel.Error.Ordinal;
+
+        /// <summary>Uppercase level name, padded so the message starts in the same column for every level.</summary>
+        public static string LevelTag(LogLevel level)
+        {
+            return level.Name.ToUpperInvariant().PadRight(LevelTagWidth);
+        }
+
+        public static int LineCount(string message)
+        {
+            int lines = 1;
+            for (int i = 0; i < message.Length; i++)
+                if (message[i] == '\n') lines++;
+            return lines;
+        }
+
+        private static string FormatText(DateTime timestamp, LogLevel level, string message)
+        {
+            string prefix = TimestampText(timestamp) + "  " + LevelTag(level) + "  ";
+            return prefix + message.Replace("\n", "\n" + new string(' ', prefix.Length));
+        }
+
+        internal static string TimestampText(DateTime timestamp)
+        {
+            return timestamp.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        }
     }
 
     /// <summary>
@@ -90,7 +130,7 @@ namespace InventoryKamera.ui
             {
                 Buffer.Clear();
                 bufferedCharacters = 0;
-                var reset = new UiLogEntry(++nextSequence, null, string.Empty, true);
+                var reset = new UiLogEntry(++nextSequence, null, default(DateTime), string.Empty, true);
                 foreach (var subscriber in Subscribers)
                     subscriber.Deliver(reset);
             }
@@ -98,31 +138,27 @@ namespace InventoryKamera.ui
 
         protected override void Write(LogEventInfo logEvent)
         {
-            string line = RenderLogEvent(Layout, logEvent);
-            // The timestamp/level prefix belongs to the first line. Align
-            // multiline task details under its message, preserving their tabs.
-            string message = logEvent.FormattedMessage;
-            int messageColumn = string.IsNullOrEmpty(message) ? 0 : line.IndexOf(message, StringComparison.Ordinal);
-            if (messageColumn > 0)
-                line = line.Replace("\r\n", "\n").Replace('\r', '\n')
-                    .Replace("\n", "\n" + new string(' ', messageColumn));
-            if (line.Length > MaximumEntryLength)
-                line = line.Substring(0, MaximumEntryLength) + " … [entry truncated; see log file]";
+            // Time and level travel as fields: the window renders them in its own
+            // style instead of parsing them back out of a formatted line.
+            string message = RenderLogEvent(Layout, logEvent).Replace("\r\n", "\n").Replace('\r', '\n');
+            if (message.Length > MaximumEntryLength)
+                message = message.Substring(0, MaximumEntryLength) + " … [entry truncated; see log file]";
 
-            AppendEntry(logEvent.Level, line);
+            UiLogEntry entry = AppendEntry(logEvent.Level, logEvent.TimeStamp, message);
 
-            LineLogged?.Invoke(logEvent.Level, line);
+            LineLogged?.Invoke(logEvent.Level, entry.Text);
         }
 
         // The shared buffer state is static; mutating it from this instance
-        // override is routed through this static helper.
-        private static void AppendEntry(LogLevel level, string line)
+        // override is routed through this static helper. The sequence is taken
+        // under the same lock as the insert, so it follows the buffer order.
+        private static UiLogEntry AppendEntry(LogLevel level, DateTime timestamp, string message)
         {
             lock (Sync)
             {
-                var entry = new UiLogEntry(++nextSequence, level, line);
+                var entry = new UiLogEntry(++nextSequence, level, timestamp, message);
                 Buffer.AddLast(entry);
-                bufferedCharacters += line.Length;
+                bufferedCharacters += entry.Text.Length;
                 while (Buffer.Count > MaximumEntryCount || bufferedCharacters > MaximumTextLength)
                 {
                     bufferedCharacters -= Buffer.First.Value.Text.Length;
@@ -130,6 +166,7 @@ namespace InventoryKamera.ui
                 }
                 foreach (var subscriber in Subscribers)
                     subscriber.Deliver(entry);
+                return entry;
             }
         }
 

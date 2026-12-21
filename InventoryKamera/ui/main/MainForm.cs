@@ -64,6 +64,8 @@ namespace InventoryKamera
             InitializeComponent();
             InitializeResponsiveLayout();
             InitializeAchievementMenu();
+            InitializeTooltips();
+            InitializeMenus();
 
             Language_ComboBox.SelectedItem = "ENG";
 
@@ -118,6 +120,12 @@ namespace InventoryKamera
         {
             Logger.Info("Hotkey pressed");
             e.Handled = true;
+            StopRunningScan();
+        }
+
+        // Enter anywhere, or the command in the Scan menu: the same stop either way.
+        private void StopRunningScan()
+        {
             // Check if scanner is running
             if (scannerThread != null && scannerThread.IsAlive)
             {
@@ -263,31 +271,14 @@ namespace InventoryKamera
             if (GenshinProcesor.Characters == null || GenshinProcesor.Characters.Count == 0)
                 return;
 
-            if (!string.IsNullOrWhiteSpace(name))
-            {
-                // Match the folding used when the name is stored, so names like
-                // "Éula" are flagged as colliding with the real character.
-                if (GenshinProcesor.Characters.ContainsKey(name.FoldToOcrName()))
-                {
-                    textbox.BackColor = Color.Yellow;
-                }
-                else
-                {
-                    textbox.BackColor = Color.White;
-                }
-            }
-        }
+            if (string.IsNullOrWhiteSpace(name))
+                return;
 
-        private void DisplayCustomNameTooltip(object sender, EventArgs e)
-        {
-            var textbox = sender as TextBox;
-            
-            if (textbox.BackColor == Color.Yellow)
-            {
-                var tooltip = new ToolTip();
-                tooltip.Show($"{textbox.Text} already exists as a character's name.\n" +
-                    $"This may affect equipping items to characters and is not fully supported yet.", textbox);
-            }
+            // Match the folding used when the name is stored, so names like
+            // "Éula" are flagged as colliding with the real character.
+            bool taken = GenshinProcesor.Characters.ContainsKey(name.FoldToOcrName());
+            textbox.BackColor = taken ? Color.Yellow : Color.White;
+            UpdateCustomNameTip(textbox, taken);
         }
 
         private void StartButton_Clicked(object sender, EventArgs e)
@@ -370,6 +361,7 @@ namespace InventoryKamera
             bool scanArtifacts = Properties.Settings.Default.ScanArtifacts;
             bool scanCharacters = Properties.Settings.Default.ScanCharacters;
             ManualExportButton.Enabled = false;
+            ScanStateChanged();
 
             HotkeyManager.Current.AddOrReplace("Stop", Keys.Enter, Hotkey_Pressed);
             Logger.Info("Hotkey registered");
@@ -490,6 +482,7 @@ namespace InventoryKamera
                     ManualExportButton.Enabled = data != null && data.HasData;
                     SetScanOptionsEnabled(true);
                     StartScan_Button.Enabled = true;
+                    ScanStateChanged();
                 });
                 MainForm_Activate();
             }
@@ -818,11 +811,14 @@ namespace InventoryKamera
 
         private void MainForm_Shown(object sender, EventArgs e)
         {
-            _ = CheckForKameraUpdatesAsync();
+            _ = CheckForKameraUpdatesAsync(false);
             CheckForGenshinUpdates();
         }
 
-        private static async Task CheckForKameraUpdatesAsync()
+        // The check made at startup (requested = false) only speaks when it finds an
+        // update. One asked for from the Help menu also reports that there is none,
+        // or why it could not tell.
+        private async Task CheckForKameraUpdatesAsync(bool requested)
         {
             var client = new GitHubClient(new ProductHeaderValue("Inventory_Kamera"));
             try
@@ -832,6 +828,9 @@ namespace InventoryKamera
                     || parsedVersion.Build < 0)
                 {
                     Logger.Warn("Could not check for Kamera updates: release tag '{0}' is not a supported version.", latest.TagName);
+                    if (requested)
+                        MessageBox.Show(this, "GitHub answered with a release that could not be read as a version. Please try again later.",
+                            "Inventory Kamera Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
 
@@ -842,18 +841,41 @@ namespace InventoryKamera
                 if (currentVersion.CompareTo(latestVersion) < 0)
                 {
                     var message = $"A new version of Inventory Kamera is available.\n\n" +
-                        $"Current Version: {currentVersion}\nLatest Version: {latestVersion}\n\n" +
-                        $"Would you like to download the update?";
-                    var result = MessageBox.Show(message, "Inventory Kamera Update", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                    $"Current Version: {currentVersion}\nLatest Version: {latestVersion}\n\n" +
+                    $"Would you like to download the update?";
+                    var result = MessageBox.Show(this, message, "Inventory Kamera Update", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                     if (result == DialogResult.Yes)
                     {
                         Process.Start(new ProcessStartInfo(latest.HtmlUrl) { UseShellExecute = true });
                     }
                 }
+                else if (requested)
+                {
+                    MessageBox.Show(this, $"You are using the latest version of Inventory Kamera ({currentVersion}).",
+                        "Inventory Kamera Update", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
             }
-            catch (NotFoundException exception) { Logger.Debug(exception, "No published Kamera release is available yet."); }
-            catch (RateLimitExceededException exception) { Logger.Warn(exception, "GitHub rate limit exceeded while checking for Kamera updates. Try again later."); }
-            catch (Exception exception) { Logger.Warn(exception, "Could not check for Kamera updates; startup will continue."); }
+            catch (NotFoundException exception)
+            {
+                Logger.Debug(exception, "No published Kamera release is available yet.");
+                if (requested)
+                    MessageBox.Show(this, "GitHub has no published release to compare with.", "Inventory Kamera Update",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (RateLimitExceededException exception)
+            {
+                Logger.Warn(exception, "GitHub rate limit exceeded while checking for Kamera updates. Try again later.");
+                if (requested)
+                    MessageBox.Show(this, "GitHub is receiving too many requests right now. Try again in an hour.",
+                        "Inventory Kamera Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            catch (Exception exception)
+            {
+                Logger.Warn(exception, "Could not check for Kamera updates; startup will continue.");
+                if (requested)
+                    MessageBox.Show(this, "Could not check for updates:\n" + exception.Message,
+                        "Inventory Kamera Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         private static void CheckForGenshinUpdates()
