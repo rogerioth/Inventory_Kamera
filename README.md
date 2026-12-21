@@ -35,6 +35,10 @@ newest line until you scroll up to read, and a button over it returns to the end
 Hover any control — the preview images included — for an explanation of what it does
 or shows.
 
+| Scan Results: characters, constellations, and gear | Scan Results: achievements by category |
+| :---: | :---: |
+| <img src="docs/images/results.jpg" width="400" alt="Scan Results listing characters with their levels, constellations, and talents, the weapons equipped on each with rarity stars and stats, and the details of the selected weapon"> | <img src="docs/images/achievements.jpg" width="400" alt="Scan Results listing achievement categories with their completion counts, one category expanded to show its completed achievements, and the details of the selected category"> |
+
 **Scan Results** (**View → Scan Results**, `Ctrl+R`, or **View Results…** in the
 Output section) shows the last scan as a tree: characters with their levels, constellations,
 talents and equipped gear, the other weapons, artifacts by set, development
@@ -157,7 +161,8 @@ English only, since the OCR model is trained exclusively on the English UI.
 ## License
 
 Distributed under the [MIT license](LICENSE). Third-party libraries are distributed under their own
-licenses.
+licenses. The icons in the interface are from [Font Awesome Free](https://fontawesome.com),
+Copyright 2024 Fonticons, Inc., used under the [Creative Commons Attribution 4.0 International License](https://creativecommons.org/licenses/by/4.0/).
 
 ---
 

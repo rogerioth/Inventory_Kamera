@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using InventoryKamera.Properties;
@@ -18,9 +19,14 @@ namespace InventoryKamera
     {
         private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
         private static readonly Color FrameColor = Color.FromArgb(205, 209, 216);
-        private static readonly Color TitleColor = Color.FromArgb(40, 44, 52);
+        private static readonly Color TitleColor = Color.FromArgb(40, 44, 46);
+        private static readonly Color MutedColor = Color.FromArgb(112, 120, 134);
+        private static readonly Color ShapeColor = Color.FromArgb(96, 110, 138);
+        private static readonly Color AccentColor = Color.FromArgb(15, 108, 189);
         private const string NothingNote = "Nothing has been scanned yet.";
         private const string ScanningNote = "Scanning: the results appear here when the scan finishes.";
+        // The longest word taken for the label of a line of the details. Beyond it, the line is a sentence.
+        private const int LongestLabel = 30;
 
         private readonly ToolTip tips = new ToolTip { AutoPopDelay = 30000, InitialDelay = 400, ReshowDelay = 100, ShowAlways = true };
         private readonly FilterBox filter = new FilterBox();
@@ -31,12 +37,18 @@ namespace InventoryKamera
         private readonly FlowLayoutPanel types;
         private readonly ResultTree tree = new ResultTree();
         private readonly Label empty;
-        private readonly TextBox details;
+        // What was read for the line selected in the list, a label and a value to a row.
+        private readonly DetailList details;
+        // Only its height is used, to make the rows of the details taller than one line of text.
+        private readonly ImageList detailRows = new ImageList { ImageSize = new Size(1, UiScale.Px(22)), ColorDepth = ColorDepth.Depth32Bit };
+        private readonly Label detailsTitle;
         private readonly SplitContainer split;
         private readonly CheckBox detailsToggle;
         private readonly Label status;
         private readonly Label detailsHint;
         private readonly ContextMenuStrip menu;
+        // The shape drawn before the title of the details: that of the line selected in the list.
+        private IconKind detailsShape;
         private string outputDirectory;
         // Top-level groups the reader folded away with the "Show" boxes.
         private readonly HashSet<string> hidden = new HashSet<string>(StringComparer.Ordinal);
@@ -55,12 +67,13 @@ namespace InventoryKamera
             snapshot = live;
             Text = "Scan Results";
             Font = new Font("Segoe UI", 9F);
-            BackColor = Color.FromArgb(240, 240, 240);
+            BackColor = Color.FromArgb(243, 245, 247);
             FormBorderStyle = FormBorderStyle.Sizable;
             ShowInTaskbar = false;
             MinimizeBox = true;
             MaximizeBox = true;
-            MinimumSize = new Size(UiScale.Px(560), UiScale.Px(400));
+            // Wide enough for the filter, the five commands and the groups on their lines.
+            MinimumSize = new Size(UiScale.Px(600), UiScale.Px(400));
             ClientSize = new Size(UiScale.Px(920), UiScale.Px(600));
             StartPosition = FormStartPosition.CenterParent;
             KeyPreview = true;
@@ -86,6 +99,13 @@ namespace InventoryKamera
             };
             sourceBar.Controls.Add(new Label
             {
+                // Sized by hand: with no text, a label left to size itself leaves no room for its picture.
+                Name = "SourceIcon", AutoSize = false, Size = new Size(UiScale.Px(16), UiScale.Px(16)),
+                Image = Glyph.Bitmap(IconKind.FolderOpen, UiScale.Px(16), AccentColor),
+                Margin = new Padding(0, UiScale.Px(1), UiScale.Px(6), 0), TabStop = false
+            });
+            sourceBar.Controls.Add(new Label
+            {
                 Name = "SourceTitle", Text = "Saved scan", AutoSize = true, Font = new Font(Font.FontFamily, 9F, FontStyle.Bold),
                 ForeColor = TitleColor, Margin = new Padding(0, 0, UiScale.Px(6), 0)
             });
@@ -102,25 +122,22 @@ namespace InventoryKamera
             // Both bars wrap onto another line when the window is narrow.
             toolbar = Flow("ResultsToolbar");
             toolbar.Controls.Add(filter);
-            toolbar.Controls.Add(Command("ExpandAllButton", "Expand all", (sender, args) => tree.SetAll(true),
+            toolbar.Controls.Add(Command("ExpandAllButton", "Expand all", IconKind.AnglesDown, (sender, args) => tree.SetAll(true),
                 "Unfold every line shown."));
-            toolbar.Controls.Add(Command("CollapseAllButton", "Collapse all", (sender, args) => tree.SetAll(false),
+            toolbar.Controls.Add(Command("CollapseAllButton", "Collapse all", IconKind.AnglesUp, (sender, args) => tree.SetAll(false),
                 "Fold every line, leaving only the groups."));
-            toolbar.Controls.Add(Command("CopyListButton", "Copy list", (sender, args) => CopyList(),
+            toolbar.Controls.Add(Command("CopyListButton", "Copy list", IconKind.Copy, (sender, args) => CopyList(),
                 "Copy the lines shown to the clipboard as a table, ready to paste into a spreadsheet."));
-            detailsToggle = new CheckBox
-            {
-                Name = "DetailsToggle", Text = "Details", Appearance = Appearance.Button, AutoSize = true, Checked = true,
-                Margin = new Padding(0, 0, UiScale.Px(8), UiScale.Px(8)), TabIndex = 4, AccessibleName = "Show details"
-            };
+            // A box that looks like the commands and stays pressed while the details are shown.
+            detailsToggle = Chip("DetailsToggle", "Details", IconKind.TableList, "Show or hide what was read for the selected line.");
             detailsToggle.CheckedChanged += (sender, args) =>
             {
-                split.Panel2Collapsed = !detailsToggle.Checked;
+                PlaceDetails();
                 if (detailsToggle.Checked) SetDetailsHeight();
             };
             toolbar.Controls.Add(detailsToggle);
             // Last, so that the bars wrap onto two lines and not three when the window is narrow.
-            toolbar.Controls.Add(Command("OpenScanButton", "Open scan…", (sender, args) => OpenSaved(),
+            toolbar.Controls.Add(Command("OpenScanButton", "Open scan…", IconKind.FolderOpen, (sender, args) => OpenSaved(),
                 "Open a scan that was saved in the output folder. They are listed by their time and size."));
             toolbar.ClientSizeChanged += (sender, args) => SizeFilter();
             root.Controls.Add(toolbar, 0, 1);
@@ -136,28 +153,19 @@ namespace InventoryKamera
             };
             // Only a drag by the reader: the first layout also moves the splitter.
             split.SplitterMoved += (sender, args) => { if (detailsPlaced) detailsHeight = split.Panel2.Height; };
-            var surface = new Panel
-            {
-                Name = "ResultsSurface", Dock = DockStyle.Fill, BackColor = Color.White,
-                Padding = new Padding(1), Margin = Padding.Empty
-            };
-            surface.Paint += (sender, args) =>
-            {
-                using (var pen = new Pen(FrameColor)) args.Graphics.DrawRectangle(pen, 0, 0, surface.Width - 1, surface.Height - 1);
-            };
             tree.Dock = DockStyle.Fill;
             tree.AfterSelect += (sender, args) => UpdateDetails();
             tree.CopyPressed += (sender, args) => CopySelection();
             empty = new Label
             {
                 Name = "ResultsEmpty", Dock = DockStyle.Fill, AutoSize = false, BackColor = Color.White,
-                ForeColor = SystemColors.GrayText, TextAlign = ContentAlignment.MiddleCenter, Text = snapshot.Note
+                ForeColor = MutedColor, TextAlign = ContentAlignment.MiddleCenter, Text = snapshot.Note
             };
-            surface.Controls.Add(tree);
+            var surface = Sheet("ResultsSurface", tree);
             surface.Controls.Add(empty);
+            split.Panel1.Controls.Add(surface);
             // In front of the tree, which shows nothing when the label is up.
             empty.BringToFront();
-            split.Panel1.Controls.Add(surface);
 
             var detailsLayout = new TableLayoutPanel
             {
@@ -167,45 +175,51 @@ namespace InventoryKamera
             detailsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             detailsLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             detailsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            var detailsTitle = new Label
+            detailsTitle = new Label
             {
                 Name = "DetailsTitle", Text = "Details", AutoSize = true, Font = new Font(Font.FontFamily, 9.75F, FontStyle.Bold),
-                ForeColor = TitleColor, Margin = new Padding(UiScale.Px(2), 0, UiScale.Px(8), UiScale.Px(3))
+                ForeColor = TitleColor, Margin = new Padding(UiScale.Px(22), 0, UiScale.Px(10), UiScale.Px(3))
             };
             detailsHint = new Label
             {
                 Name = "DetailsHint", Text = "everything the scanner read for the line selected above", AutoSize = true,
-                ForeColor = SystemColors.GrayText, Margin = new Padding(0, 0, 0, UiScale.Px(3))
+                ForeColor = MutedColor, Margin = new Padding(0, 0, 0, UiScale.Px(3))
             };
             var detailsHead = Flow("DetailsHead");
+            // The shape of the selected line is drawn in the room left before its name.
+            detailsHead.Paint += (sender, args) =>
+            {
+                if (detailsShape == IconKind.None) return;
+                int size = UiScale.Px(15);
+                int top = detailsTitle.Top + (detailsTitle.Height - size) / 2;
+                Glyph.Draw(args.Graphics, detailsShape, new Rectangle(UiScale.Px(3), top, size, size), ResultTree.ColorOf(detailsShape));
+            };
             detailsHead.Controls.Add(detailsTitle);
             detailsHead.Controls.Add(detailsHint);
             detailsLayout.Controls.Add(detailsHead, 0, 0);
-            details = new TextBox
+            details = new DetailList
             {
-                Name = "DetailsText", Dock = DockStyle.Fill, ReadOnly = true, BackColor = Color.White, BorderStyle = BorderStyle.None,
-                // One line of the record per line; a single-line box drops the breaks.
-                Multiline = true, WordWrap = true, ScrollBars = ScrollBars.Vertical, Margin = Padding.Empty, TabIndex = 1,
-                AccessibleName = "Details of the selected line"
+                Name = "DetailsText", Dock = DockStyle.Fill, View = View.Details, HeaderStyle = ColumnHeaderStyle.None,
+                BorderStyle = BorderStyle.None, BackColor = Color.White, ForeColor = TitleColor,
+                FullRowSelect = true, MultiSelect = false, ShowItemToolTips = true, SmallImageList = detailRows,
+                Margin = Padding.Empty, TabIndex = 1, AccessibleName = "Details of the selected line"
             };
-            var detailsSurface = new Panel
+            // Without a heading: what was read, then what it was.
+            details.Columns.Add("What");
+            details.Columns.Add("Value");
+            details.Fitting += SizeDetailColumns;
+            details.KeyDown += (sender, args) =>
             {
-                Name = "DetailsSurface", Dock = DockStyle.Fill, BackColor = Color.White,
-                Padding = new Padding(UiScale.Px(8), UiScale.Px(5), UiScale.Px(4), UiScale.Px(4)), Margin = Padding.Empty
+                if (args.Control && args.KeyCode == Keys.C && details.SelectedItems.Count > 0) { args.Handled = true; CopySelection(); }
             };
-            detailsSurface.Paint += (sender, args) =>
-            {
-                using (var pen = new Pen(FrameColor)) args.Graphics.DrawRectangle(pen, 0, 0, detailsSurface.Width - 1, detailsSurface.Height - 1);
-            };
-            detailsSurface.Controls.Add(details);
-            detailsLayout.Controls.Add(detailsSurface, 0, 1);
             split.Panel2.Controls.Add(detailsLayout);
+            detailsLayout.Controls.Add(Sheet("DetailsSurface", details), 0, 1);
             root.Controls.Add(split, 0, 4);
 
             status = new Label
             {
                 Name = "ResultsStatus", Dock = DockStyle.Fill, AutoSize = true, AutoEllipsis = true,
-                ForeColor = SystemColors.GrayText, Margin = new Padding(UiScale.Px(2), UiScale.Px(5), 0, 0)
+                ForeColor = MutedColor, Margin = new Padding(UiScale.Px(2), UiScale.Px(5), 0, 0)
             };
             root.Controls.Add(status, 0, 5);
             Controls.Add(root);
@@ -225,8 +239,7 @@ namespace InventoryKamera
             };
             tips.SetToolTip(filter, "Shows only the lines that contain every word typed here. Names, sets, stats and the character an item is on are searched.\nEnter applies at once. Esc clears.");
             tips.SetToolTip(tree, "Click a line to see everything the scanner read for it.\nRight-click to copy. Ctrl+C copies the details of the selected line.");
-            tips.SetToolTip(details, "Everything the scanner read for the line selected above.");
-            tips.SetToolTip(detailsToggle, "Show or hide what was read for the selected line.");
+            tips.SetToolTip(details, "Everything the scanner read for the line selected above. A line that is cut short shows whole in its own tip.");
             RestoreWindowBounds();
         }
 
@@ -239,16 +252,58 @@ namespace InventoryKamera
             };
         }
 
-        private Button Command(string name, string text, EventHandler onClick, string tip)
+        // A white sheet with a thin frame around it, holding the list or the details.
+        private static Panel Sheet(string name, Control content)
         {
-            var button = new Button
+            var sheet = new Panel { Name = name, Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(1), Margin = Padding.Empty };
+            sheet.Paint += (sender, args) =>
             {
-                Name = name, Text = text, AutoSize = true, MinimumSize = new Size(UiScale.Px(84), UiScale.Px(27)),
+                using (var pen = new Pen(FrameColor)) args.Graphics.DrawRectangle(pen, 0, 0, sheet.Width - 1, sheet.Height - 1);
+            };
+            sheet.Controls.Add(content);
+            return sheet;
+        }
+
+        private Button Command(string name, string text, IconKind shape, EventHandler onClick, string tip)
+        {
+            var button = new CommandButton
+            {
+                Name = name, Text = text, ForeColor = TitleColor,
+                // Sized to the room of its shape and its name, so that neither has slack to drift in.
+                AutoSize = false, MinimumSize = new Size(UiScale.Px(84), UiScale.Px(28)), Size = new Size(RoomFor(text, shape, UiScale.Px(16), UiScale.Px(10)), UiScale.Px(28)),
+                Padding = RoomForShape(shape, UiScale.Px(16), UiScale.Px(10)), Shape = new Emblem(shape, UiScale.Px(16), ShapeColor),
                 Margin = new Padding(0, 0, UiScale.Px(8), UiScale.Px(8)), TabIndex = toolbar.Controls.Count, AccessibleName = text
             };
             button.Click += onClick;
             tips.SetToolTip(button, tip);
             return button;
+        }
+
+        private CheckBox Chip(string name, string text, IconKind shape, string tip)
+        {
+            var box = new CommandBox
+            {
+                Name = name, Text = text, Checked = true, ForeColor = TitleColor,
+                AutoSize = false, MinimumSize = new Size(UiScale.Px(76), UiScale.Px(28)), Size = new Size(RoomFor(text, shape, UiScale.Px(16), UiScale.Px(9)), UiScale.Px(28)),
+                Padding = RoomForShape(shape, UiScale.Px(16), UiScale.Px(9)), Shape = new Emblem(shape, UiScale.Px(16), ShapeColor),
+                Margin = new Padding(0, 0, UiScale.Px(8), UiScale.Px(8)), TabIndex = toolbar.Controls.Count, AccessibleName = text
+            };
+            tips.SetToolTip(box, tip);
+            return box;
+        }
+
+        // The room a command keeps around its shape and its name: the strokes of the shape
+        // begin near the left edge, the name follows them, and a given room is kept on the right.
+        private static Padding RoomForShape(IconKind shape, int size, int after)
+        {
+            return new Padding(Emblem.RoomBefore(shape, size), 0, after, 0);
+        }
+
+        // How wide a command must be to hold its shape and its name, in that room.
+        private int RoomFor(string text, IconKind shape, int size, int after)
+        {
+            int letters = TextRenderer.MeasureText(text, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+            return RoomForShape(shape, size, after).Horizontal + letters;
         }
 
         private ToolStripMenuItem MenuItem(string name, string text, string tip, EventHandler onClick)
@@ -316,6 +371,7 @@ namespace InventoryKamera
             }
         }
 
+        // A box for each group. It stays pressed, and its shape keeps its colour, while the group is shown.
         private void BuildTypes()
         {
             types.SuspendLayout();
@@ -328,19 +384,26 @@ namespace InventoryKamera
             }
             var caption = new Label
             {
-                Text = "Show:", AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(UiScale.Px(2), UiScale.Px(5), UiScale.Px(6), 0)
+                Text = "Show:", AutoSize = true, ForeColor = MutedColor, Margin = new Padding(UiScale.Px(2), UiScale.Px(6), UiScale.Px(6), 0)
             };
             types.Controls.Add(caption);
             foreach (var root in snapshot.Roots)
             {
-                var box = new CheckBox
+                IconKind shape = ResultTree.IconFor(root, false);
+                bool shown = !hidden.Contains(root.Name);
+                var box = new CommandBox
                 {
-                    Name = "Show" + root.Children.Count + root.Name.Replace(' ', '_'), Text = root.Name, AutoSize = true,
-                    Checked = !hidden.Contains(root.Name), TabIndex = types.Controls.Count,
+                    Name = "Show" + root.Children.Count + root.Name.Replace(' ', '_'), Text = root.Name, ForeColor = TitleColor,
+                    AutoSize = false, Size = new Size(RoomFor(root.Name, shape, UiScale.Px(14), UiScale.Px(11)), UiScale.Px(26)),
+                    Padding = RoomForShape(shape, UiScale.Px(14), UiScale.Px(11)),
+                    // The shape keeps the colour of its group while the group is shown.
+                    Shape = new Emblem(shape, UiScale.Px(14), shown ? ResultTree.ColorOf(shape) : MutedColor),
+                    Checked = shown, TabIndex = types.Controls.Count,
                     AccessibleName = "Show " + root.Name.ToLowerInvariant()
                 };
                 box.CheckedChanged += (sender, args) =>
                 {
+                    box.Shape.Color = box.Checked ? ResultTree.ColorOf(shape) : MutedColor;
                     if (box.Checked) hidden.Remove(root.Name);
                     else hidden.Add(root.Name);
                     Apply();
@@ -364,6 +427,9 @@ namespace InventoryKamera
                 note = NothingNote + Environment.NewLine + "Open scan… shows a scan that was saved in the output folder.";
             empty.Text = note;
             empty.Visible = tree.Nodes.Count == 0;
+            // With nothing to read, the note has the whole window.
+            PlaceDetails();
+            SetDetailsHeight();
             if (tree.Nodes.Count > 0 && tree.Selected == null)
             {
                 tree.SelectedNode = FirstRecord(tree.Nodes);
@@ -410,7 +476,52 @@ namespace InventoryKamera
         private void UpdateDetails()
         {
             var view = tree.Selected;
-            details.Text = view == null ? string.Empty : string.Join(Environment.NewLine, view.Node.Details);
+            detailsShape = view == null ? IconKind.None : ResultTree.IconFor(view.Node, false);
+            detailsTitle.Text = view == null ? "Details" : view.Node.Name;
+            var head = detailsTitle.Parent;
+            head?.Invalidate();
+            details.BeginUpdate();
+            details.Items.Clear();
+            if (view != null)
+                foreach (string line in view.Node.Details) details.Items.Add(DetailRow(line));
+            details.EndUpdate();
+            SizeDetailColumns(details.ClientSize.Width);
+        }
+
+        // A line of the details is "label: value". One that is a sentence goes whole into the
+        // second column, under the values.
+        private ListViewItem DetailRow(string line)
+        {
+            string label = null, value = line;
+            int colon = line.IndexOf(": ", StringComparison.Ordinal);
+            if (colon > 0 && colon <= LongestLabel && !line.StartsWith(" ", StringComparison.Ordinal))
+            {
+                label = line.Substring(0, colon);
+                value = line.Substring(colon + 2);
+            }
+            var row = new ListViewItem(new[] { label ?? string.Empty, value }) { UseItemStyleForSubItems = false, ToolTipText = line };
+            row.SubItems[0].ForeColor = MutedColor;
+            return row;
+        }
+
+        // The first column is as wide as its longest label, within bounds, and the second takes
+        // the rest of the width the list is about to have.
+        private void SizeDetailColumns(int width)
+        {
+            if (width <= 0 || details.Columns.Count < 2) return;
+            int widest = 0;
+            foreach (ListViewItem row in details.Items) widest = Math.Max(widest, TextRenderer.MeasureText(row.Text, details.Font).Width);
+            // Room is left for the bar of up and down, which comes and goes with the number of rows.
+            int room = width - SystemInformation.VerticalScrollBarWidth - UiScale.Px(6);
+            int label = Math.Min(Math.Max(widest + UiScale.Px(18), UiScale.Px(110)), Math.Max(UiScale.Px(110), room * 2 / 5));
+            details.Columns[0].Width = label;
+            details.Columns[1].Width = Math.Max(UiScale.Px(60), room - label);
+        }
+
+        // The details are shown when asked for, and when there is a line to read.
+        private void PlaceDetails()
+        {
+            split.Panel2Collapsed = !detailsToggle.Checked || empty.Visible;
         }
 
         private void CopySelection()
@@ -499,12 +610,41 @@ namespace InventoryKamera
                 bounds.Height.ToString(CultureInfo.InvariantCulture);
         }
 
+        // The details as a table of two columns that always fit its width, so that it scrolls
+        // up and down only.
+        private sealed class DetailList : ListView
+        {
+            private const int WmWindowPosChanged = 0x0047;
+
+            // Where a window is being placed, as Windows hands it to the control.
+            [StructLayout(LayoutKind.Sequential)]
+            private struct WindowPos
+            {
+                public IntPtr Handle, InsertAfter;
+                public int X, Y, Width, Height, Flags;
+            }
+
+            // Raised with the width the list is about to have.
+            public event Action<int> Fitting;
+
+            protected override void WndProc(ref Message m)
+            {
+                // The control works out its scroll bars as soon as it is placed at a new size,
+                // before it is told that size. Fitted to the new width beforehand, the columns
+                // never are wider than the list: fitted after, a bar is left over from before.
+                if (m.Msg == WmWindowPosChanged)
+                    Fitting?.Invoke(((WindowPos)Marshal.PtrToStructure(m.LParam, typeof(WindowPos))).Width);
+                base.WndProc(ref m);
+            }
+        }
+
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
                 tips.Dispose();
                 menu.Dispose();
+                detailRows.Dispose();
             }
             base.Dispose(disposing);
         }

@@ -200,6 +200,9 @@
     <Compile Include="ui\main\ResultTree.cs">
       <SubType>Component</SubType>
     </Compile>
+    <Compile Include="ui\main\CommandButton.cs">
+      <SubType>Component</SubType>
+    </Compile>
     <Compile Include="ui\main\ScanResultsForm.cs">
       <SubType>Form</SubType>
     </Compile>
@@ -211,6 +214,8 @@
     </Compile>
     <Compile Include="ui\ScanResults.cs" />
     <Compile Include="ui\SavedScans.cs" />
+    <Compile Include="ui\Icons.cs" />
+    <Compile Include="ui\IconShapes.cs" />
     <Compile Include="ui\UiScale.cs" />
     <Compile Include="ui\WebLink.cs" />
     <Compile Include="data\InventoryKamera.cs" />

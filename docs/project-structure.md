@@ -23,12 +23,16 @@ InventoryKamera/
 │   ├── main/
 │   │   ├── MainForm.cs          ← scan controls, options, updater prompt, export
 │   │   ├── MainForm.Menu.cs     ← menu bar, scan command, Scan Results window
-│   │   ├── ScanResultsForm.cs   ← the results window and its filter box (ResultTree.cs)
+│   │   ├── ScanResultsForm.cs   ← the results window: commands, Show boxes, details table
+│   │   ├── ResultTree.cs        ← the list of lines and the filter box (owner-drawn tree)
+│   │   ├── CommandButton.cs    ← the commands and the Show boxes, drawn in full
 │   │   ├── SavedScanForm.cs     ← the window that lists the scans saved in the output folder
 │   │   ├── AboutBox.cs          ← Help → About
 │   │   └── MainUI.cs            ← earlier UI iteration (unused)
 │   ├── ScanResults.cs           ← the results list built from a scan or a saved export
 │   ├── SavedScans.cs            ← the exports in the output folder, listed and read back
+│   ├── Icons.cs                 ← draws the shapes of the interface as vectors
+│   ├── IconShapes.cs            ← the outlines of those shapes (Font Awesome Free)
 │   ├── ExecutablesForm.cs       ← keybind configuration dialog
 │   └── UserInterface.cs         ← static helpers for thread-safe UI updates
 │

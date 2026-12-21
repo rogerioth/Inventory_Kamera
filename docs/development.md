@@ -88,14 +88,39 @@ development items, materials with their counts, and achievements by category.
   (`ScanSnapshot.Capture`) or from a saved export; the lines are made the same way
   from either. It has no UI, so its naming and filtering rules are plain code.
 - `ui/main/ResultTree.cs` holds the filter box and the tree. The tree is
-  owner-drawn: rarity stars in the rarity's color, an element dot, and the facts
-  of each line right-aligned. A folded line keeps a single placeholder node that
-  is filled in `OnBeforeExpand`, because the native tree view lays out every
-  line it holds at once — thousands of them cost seconds. **Expand all** and
-  **Collapse all** rebuild the list instead.
-- `ui/main/ScanResultsForm.cs` is the window: toolbar, **Show:** category boxes,
-  details pane, status line and the context menu. It stores its size and
-  position in the `ResultsWindowBounds` setting.
+  owner-drawn: a shape before each line (one per group and per kind of item, the
+  element for a character, a folder for a set), rarity stars drawn as shapes in
+  the rarity's color, a lock in place of the word "locked", and the facts of each
+  line right-aligned. The whole line answers the pointer, as in a file list: a
+  click, a double-click and a right-click go to the line under it wherever across
+  it they land (`FullRowSelect` keeps the control's own hit test in step, and
+  `WndProc` makes the fold follow). It is double-buffered (`TVS_EX_DOUBLEBUFFER`)
+  and repaints only the line the pointer leaves and the one it enters — it used
+  to repaint the whole list on every move of the pointer, which blinked. A line
+  folded by the reader stays folded; one folded only because a group above it was
+  folded is opened again with it (`openLines`), which the control forgets by
+  itself. A folded line keeps a single placeholder node that is filled in
+  `OnBeforeExpand`, because the native tree view lays out every line it holds at
+  once — thousands of them cost seconds. **Expand all** and **Collapse all**
+  rebuild the list instead.
+- `ui/Icons.cs` and `ui/IconShapes.cs` hold the shapes of Font Awesome Free 6.7.2
+  as their SVG outlines and draw them as vectors (`Glyph.Draw`), so they are sharp
+  at any size and need no font file beside the program. The filter box, the
+  commands and the **Show:** boxes use the same shapes. Icons: CC BY 4.0,
+  Copyright 2024 Fonticons, Inc. — the credit is in the About box and the README.
+- `ui/main/ScanResultsForm.cs` is the window: the filter and the commands with
+  icons, **Show:** boxes that stay pressed while a group is shown, the details of
+  the selected line as a two-column table, status line and the context menu. The
+  table (`DetailList`) fits its columns when it is placed at a new size, before
+  the control works out its scroll bars, so it scrolls up and down only. The
+  window stores its size and position in the `ResultsWindowBounds` setting.
+- `ui/main/CommandButton.cs` draws the commands and the **Show:** boxes in full
+  (`CommandButton`, `CommandBox`): a flat face with round corners, the name, and a
+  shape centred on the line of the name, a set distance before it. They are not
+  left to their controls with a picture and a text: a button and a check box in
+  button appearance each place the two by a rule of their own, which put the
+  shapes off the line of the names. A shape is placed by where its strokes begin
+  and end (`Glyph.Ink`), so that a narrow one and a wide one stand the same way.
 - `ui/main/MainForm.Menu.cs` builds the menu bar (File, View, Scan, Options,
   Help) and keeps the scan command, the Export item and the results window in
   step with the scanner through `ScanStateChanged`.

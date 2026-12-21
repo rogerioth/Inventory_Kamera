@@ -15,6 +15,7 @@ namespace InventoryKamera
         Weapon,
         Artifact,
         Material,
+        DevelopmentItem,
         Achievement,
         Unresolved
     }
@@ -235,8 +236,8 @@ namespace InventoryKamera
             Add(roots, BuildCharacters(facts.Characters), "character", "characters");
             Add(roots, BuildWeapons(facts.Weapons), "weapon", "weapons");
             Add(roots, BuildArtifacts(facts.Artifacts), "artifact", "artifacts");
-            Add(roots, BuildMaterials("Materials", "materials", facts.Materials), "material", "materials");
-            Add(roots, BuildMaterials("Character Development Items", "character development items dev items", facts.DevMaterials), "item", "items");
+            Add(roots, BuildMaterials("Materials", "materials", facts.Materials, ResultKind.Material), "material", "materials");
+            Add(roots, BuildMaterials("Character Development Items", "character development items dev items", facts.DevMaterials, ResultKind.DevelopmentItem), "item", "items");
             Add(roots, BuildAchievements(facts.Achievements, facts.Catalog), "achievement", "achievements");
             string note = roots.Count == 0 ? (source == null ? "Nothing has been scanned yet." : "This saved scan holds no records.") : null;
             return new ScanSnapshot(roots, capturedAt, note, source, sourceNote);
@@ -594,14 +595,14 @@ namespace InventoryKamera
             return string.Join(", ", parts.Concat(pending));
         }
 
-        private static ResultNode BuildMaterials(string title, string search, IEnumerable<Material> materials)
+        private static ResultNode BuildMaterials(string title, string search, IEnumerable<Material> materials, ResultKind kind)
         {
             if (materials == null) return null;
             var group = new ResultNode(ResultKind.Group, title, null, search, counted: false);
             foreach (var material in materials.OrderBy(m => Humanize(m.name), StringComparer.OrdinalIgnoreCase).ThenBy(m => m.name, StringComparer.Ordinal))
             {
                 string name = Humanize(material.name);
-                group.Children.Add(new ResultNode(ResultKind.Material, name, "× " + material.count.ToString("N0", CultureInfo.InvariantCulture),
+                group.Children.Add(new ResultNode(kind, name, "× " + material.count.ToString("N0", CultureInfo.InvariantCulture),
                     name + " " + material.name,
                     new[] { "Name: " + name, "Key: " + material.name, "Count: " + material.count.ToString("N0", CultureInfo.InvariantCulture) }));
             }

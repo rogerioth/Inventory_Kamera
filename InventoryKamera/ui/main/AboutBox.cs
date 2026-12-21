@@ -46,12 +46,12 @@ namespace InventoryKamera
 
             var root = new TableLayoutPanel
             {
-                Name = "AboutLayout", Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 7,
+                Name = "AboutLayout", Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 8,
                 Padding = new Padding(UiScale.Px(24), UiScale.Px(24), UiScale.Px(24), UiScale.Px(16)), Margin = Padding.Empty, TabStop = false
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, UiScale.Px(96)));
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            for (int i = 0; i < 7; i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            for (int i = 0; i < 8; i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             var picture = new PictureBox
             {
@@ -98,6 +98,13 @@ namespace InventoryKamera
             root.Controls.Add(Wrap("AboutDisclaimer",
                 "Not affiliated with or endorsed by HoYoverse. Genshin Impact™ and related properties belong to © Cognosphere Pte. Ltd. and miHoYo.",
                 new Font(Font.FontFamily, 8.25F), MutedColor, 440), 1, 5);
+            // The licence of the icons asks that they be credited where the program is described.
+            var credit = Wrap("AboutIconCredit",
+                "Icons: Font Awesome Free 6, Copyright 2024 Fonticons, Inc., under the Creative Commons Attribution 4.0 International License " +
+                "(CC BY 4.0, creativecommons.org/licenses/by/4.0/).",
+                new Font(Font.FontFamily, 8.25F), MutedColor, 440);
+            credit.Margin = new Padding(0, UiScale.Px(6), 0, 0);
+            root.Controls.Add(credit, 1, 6);
 
             var bottom = new TableLayoutPanel
             {
@@ -121,7 +128,7 @@ namespace InventoryKamera
             };
             ok.Click += (sender, args) => Close();
             bottom.Controls.Add(ok, 1, 0);
-            root.Controls.Add(bottom, 0, 6);
+            root.Controls.Add(bottom, 0, 7);
             root.SetColumnSpan(bottom, 2);
 
             Controls.Add(root);
