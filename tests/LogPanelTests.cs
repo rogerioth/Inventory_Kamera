@@ -295,9 +295,23 @@ namespace InventoryKamera.Tests
             Check(RestsOnNewest(view), "A follower is still at the end.");
             Near(dragged, Member<int>(main, "savedLogPanelHeight"), "The height is kept for the next time the panel opens.");
             int formHeight = main.Height;
+            // As short as it goes before it is made taller. Windows keeps a window close to the
+            // height of the screen, and on a screen as small as the build machine's this one
+            // already reaches the bottom of its working area: shorter, there is room to grow.
+            main.Height = main.MinimumSize.Height;
+            Pump(300);
+            int shortest = split.Height;
+            int room = shortest - split.SplitterWidth;
+            int logHeight = split.Panel2.Height;
             main.Height += 200;
             Pump(300);
-            Check(split.Panel2.Height > dragged + 40, "A taller window gives the log its share of what was added (" + dragged + " -> " + split.Panel2.Height + ").");
+            // What reached the divider, which is less than 200 on that small screen.
+            int added = split.Height - shortest;
+            Console.WriteLine("      of 200 pixels asked for, " + added + " reached the divider, and the log took " + (split.Panel2.Height - logHeight) + " of its " + logHeight);
+            Check(added >= 100, "The window grew by " + added + " pixels, enough to show how the room is shared.");
+            // Neither panel is fixed, so the log keeps its share of the room.
+            Near(logHeight + logHeight * added / room, split.Panel2.Height,
+                "A taller window gives the log its share of what was added (" + logHeight + " -> " + split.Panel2.Height + ", of " + added + ")");
             Check(RestsOnNewest(view), "and a follower is still at the end.");
             main.Height = formHeight;
             Pump(300);
