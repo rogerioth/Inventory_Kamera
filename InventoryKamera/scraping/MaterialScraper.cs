@@ -46,9 +46,11 @@ namespace InventoryKamera
 		}
 	}
 
-	internal class MaterialScraper : InventoryScraper
-	{
-		private static NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
+		internal class MaterialScraper : InventoryScraper
+		{
+			private static NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
+			// Fewer locations than this is not a row of the item grid but stray picture content.
+			private const int MinimumPartialRow = 2;
 
 
 		public MaterialScraper()
@@ -107,6 +109,7 @@ namespace InventoryKamera
 			var context = new MaterialScanContext(inventory, visitedNames, phase);
 			int scrollCount = 0;
 			int page = 1;
+			bool emptyPageRetried = false;
 
 			// Keep scanning while not repeating any items names
 			while (true)
@@ -123,6 +126,21 @@ namespace InventoryKamera
 
 				Logger.Info("    Scanning {0} inventory page {1}...", inventoryPage, page);
 				Logger.Debug("Located {0} possible item locations on page.", rectangles.Count);
+
+				if (r.Count == 0)
+				{
+					// Nothing above the clipped last row. The page is read once more with the game brought
+					// back in front, which covers a capture taken during a window animation and another
+					// window covering the game. A real short row then goes to the final pass, which reads
+					// the end of the list; anything else stops the section here, before anything is clicked.
+					if (emptyPageRetried && rectangles.Count < MinimumPartialRow)
+						throw new InvalidOperationException("No item grid was visible on page " + page + " of the " + inventoryPage
+							+ " inventory. Another window may be covering the game, or the inventory was closed; nothing was clicked.");
+					if (emptyPageRetried) break;
+					emptyPageRetried = true;
+					RefocusForItemGrid(page, rectangles.Count, cols, rows);
+					continue;
+				}
 
 				// Same exit point as the former `goto LastPage`: the remaining
 				// page-advance work below is skipped when a repeat was found.
@@ -149,10 +167,28 @@ namespace InventoryKamera
 
 			Navigation.Wait(500);
 
-			List<Rectangle> finalRectangles;
-			(finalRectangles, _, _) = GetPageOfItems(page, acceptLess: true);
+			(List<Rectangle> finalRectangles, _, _) = GetPageOfItems(page, acceptLess: true);
 			ScanFinalMaterialPage(context, finalRectangles, page);
 			UserInterface.FinishScanPhase(phase, context.Recorded);
+		}
+
+		/// <summary>
+		/// A page without readable items is read again with the game in front. When another window
+		/// covers the game and Windows will not bring the game back, the section stops here: a click
+		/// would land in that window.
+		/// </summary>
+		private void RefocusForItemGrid(int page, int located, int cols, int rows)
+		{
+			string reason;
+			bool inFront = Navigation.TryRefocusGame(out reason);
+			Logger.Warn("No readable items on {0} page {1}: {2} locations found as {3}x{4}; game window in front: {5}",
+				inventoryPage, page, located, cols, rows, inFront ? "yes" : "no, " + reason);
+			if (!inFront)
+			{
+				throw new InvalidOperationException("No items could be found on page " + page + " of the " + inventoryPage
+					+ " inventory, and the game window could not be brought back in front (" + reason + "). Nothing was clicked.");
+			}
+			Navigation.Wait(400);
 		}
 
 		private bool ScanMaterialPageItems(MaterialScanContext context, List<Rectangle> r, int page)

@@ -29,9 +29,11 @@ The exported file works out of the box with popular tools such as
 ![Inventory Kamera running alongside Genshin Impact after a weapon scan, with resizable controls, item previews, and expanded scan logs](docs/images/inventory-kamera-runtime.jpg)
 
 The scanner keeps its settings, progress, previews, and output controls together
-in a resizable window. **Show Logs** expands the scan log below the controls;
-errors open it automatically and select the Errors filter. The log follows its
-newest line until you scroll up to read, and a button over it returns to the end.
+in a resizable window. **Show Logs** opens the scan log below the controls, where
+the divider — dragged, or **Expand** — gives it as much room as you like, and it
+keeps that height and its share when the window is resized; errors open it
+automatically and select the Errors filter. The log follows its newest line until
+you scroll up to read, and a button over it returns to the end.
 Hover any control — the preview images included — for an explanation of what it does
 or shows.
 
@@ -98,11 +100,15 @@ The game must also meet these settings before scanning:
 1. Launch Genshin Impact and log in.
 2. Start Inventory Kamera and pick what to scan (weapons, artifacts, characters, materials, achievements),
    plus any rarity/level filters, in the scanner options.
-3. Leave the game sitting on the **Paimon menu** and click **Scan**.
+3. Leave the game on the **Paimon menu** or in the open world, and click **Scan**. Any other screen
+   is closed first; a screen the scanner cannot recognize stops the scan before it sends a key.
 4. Do not touch the mouse or keyboard while the scan runs. Press `Enter` at any time to cancel;
    you can then use **Export Scanned Data** to save what was collected so far.
 5. When the scan finishes, look over what was found in **Scan Results** (`Ctrl+R`), then use
    **Open Export Folder** to find your `.json` file and import it into your tool of choice.
+
+If a part of the scan fails, the status line reads **Finished with errors**, a message lists the
+parts that are missing from the export, and **Scan Results** marks each of them **Not scanned**.
 
 Inventory Kamera only reads the screen and sends menu-navigation keystrokes — it never modifies the
 game. See [docs/scanning-pipeline.md](docs/scanning-pipeline.md) for how that works under the hood.

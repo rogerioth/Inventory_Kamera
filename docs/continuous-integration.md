@@ -18,13 +18,15 @@ The first token-backed PR analysis also passed its quality gate and published
 
 1. Restores and rebuilds the application project for Debug `AnyCPU`, then Debug
    `x64`. These builds run sequentially because their intermediate output is shared.
-2. Runs the default achievement, character-navigation, artifact-database,
-   material-quantity, and lookup-update harnesses against the x64 output: **33 grouped
-   checks**.
+2. Runs the default achievement, character-navigation, inventory-navigation,
+   log-panel, artifact-database, material-quantity, and lookup-update harnesses
+   against the x64 output: **72 grouped checks**.
 
-The achievement, character-navigation, artifact-database and lookup-update runners
-share one compile-and-run recipe, [`tests/harness.ps1`](../tests/harness.ps1). A
-runner names its harness and passes its own replay options.
+The achievement, character-navigation, inventory-navigation, log-panel,
+artifact-database and lookup-update runners share one compile-and-run recipe,
+[`tests/harness.ps1`](../tests/harness.ps1). A runner names its harness and
+passes its own replay options; the log-panel runner also asks for the forms'
+compiled resources, as it opens the real main window.
 
 Checkout explicitly uses `method: full`. CircleCI's default blobless checkout
 can omit historical file contents needed by Sonar's Git blame reader, causing
@@ -104,7 +106,7 @@ Sonar token through the account's security settings and replace its CircleCI
 value; never put it in repository files or badge URLs.
 
 The harness results are **not coverage measurements**. No coverage report is
-currently generated or imported; coverage must not be inferred from the 33
+currently generated or imported; coverage must not be inferred from the 72
 checks or filled with invented values.
 
 The project is assigned **Inventory Kamera - new code**, a project-specific copy

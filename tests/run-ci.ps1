@@ -47,6 +47,8 @@ try {
     foreach ($runner in @(
         'run-achievement-tests.ps1',
         'run-character-navigation-tests.ps1',
+        'run-inventory-navigation-tests.ps1',
+        'run-log-panel-tests.ps1',
         'run-artifact-database-tests.ps1',
         'run-material-quantity-tests.ps1',
         'run-lookup-update-tests.ps1'

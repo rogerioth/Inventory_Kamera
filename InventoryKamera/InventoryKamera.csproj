@@ -150,6 +150,7 @@
     <Compile Include="scraping\CharacterScraper.cs" />
     <Compile Include="scraping\CharacterScreenRecognizer.cs" />
     <Compile Include="game\CharacterNavigation.cs" />
+    <Compile Include="game\InventoryNavigation.cs" />
     <Compile Include="data\GOOD.cs" />
     <Compile Include="ui\ExecutablesForm.cs">
       <SubType>Form</SubType>
@@ -189,6 +190,9 @@
     <Compile Include="ui\main\LogView.cs">
       <SubType>Component</SubType>
     </Compile>
+    <Compile Include="ui\main\LogSplitter.cs">
+      <SubType>Component</SubType>
+    </Compile>
     <Compile Include="ui\main\MainForm.Tooltips.cs">
       <DependentUpon>MainForm.cs</DependentUpon>
       <SubType>Form</SubType>
@@ -219,6 +223,7 @@
     <Compile Include="ui\UiScale.cs" />
     <Compile Include="ui\WebLink.cs" />
     <Compile Include="data\InventoryKamera.cs" />
+    <Compile Include="data\ScanFailure.cs" />
     <Compile Include="data\OCRImageCollection.cs" />
     <Compile Include="data\Inventory.cs" />
     <Compile Include="game\Navigation.cs" />

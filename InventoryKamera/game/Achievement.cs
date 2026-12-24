@@ -37,6 +37,8 @@ namespace InventoryKamera
         public AchievementDefinition Tier { get; set; }
         public double Confidence { get; set; }
         public string Error { get; set; }
+        /// <summary>How a match that did not come from the title alone was made; null for an ordinary one.</summary>
+        public string Note { get; set; }
         public bool Success => Family != null && Tier != null && string.IsNullOrEmpty(Error);
     }
 
@@ -87,5 +89,16 @@ namespace InventoryKamera
         public bool HasData => (Completed != null && Completed.Count > 0)
             || (Observations != null && Observations.Count > 0)
             || (Categories != null && Categories.Any(category => category.Pages > 0));
+
+        /// <summary>
+        /// The catalog categories whose list was not read to a verified end, including those never
+        /// visited. Their achievements may be missing from the export.
+        /// </summary>
+        public List<AchievementCategory> FindUnreadCategories(AchievementCatalog catalog)
+        {
+            if (catalog == null) throw new ArgumentNullException(nameof(catalog));
+            return catalog.Categories.Where(category => Categories == null || !Categories.Any(scan =>
+                scan.CategoryId == category.Id && scan.ReachedBottom && scan.Issues.Count == 0)).ToList();
+        }
     }
 }

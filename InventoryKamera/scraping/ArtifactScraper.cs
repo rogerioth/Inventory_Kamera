@@ -57,7 +57,18 @@ namespace InventoryKamera
 				int cardsRemaining = artifactCount - cardsQueued;
 				// Go through each "page" of items and queue. In the event that not a full page of
 				// items are scrolled to, offset the index of rectangle to start clicking from
-				for (int i = cardsRemaining < fullPage ? ( rows - ( totalRows - rowsQueued ) ) * cols : 0; i < rectangles.Count; i++)
+				int first = cardsRemaining < fullPage ? ( rows - ( totalRows - rowsQueued ) ) * cols : 0;
+				// The counter can name more items than the list shows. Near the end of the inventory
+				// a scroll then moves the grid by less than a page, which leaves rows on it that
+				// were captured already: the card still selected tells how many. Nothing was
+				// captured before the first page.
+				if (page > 1 && RowsAlreadyCaptured > first / cols)
+				{
+					Logger.Info("    The inventory scrolled {0} of {1} rows: {2} rows of this page were captured already and are skipped",
+						rows - RowsAlreadyCaptured, rows, RowsAlreadyCaptured);
+					first = RowsAlreadyCaptured * cols;
+				}
+				for (int i = first; i < rectangles.Count; i++)
 				{
 					Rectangle item = rectangles[i];
 					Navigation.SetCursor(item.Center().X, item.Center().Y);
@@ -80,6 +91,13 @@ namespace InventoryKamera
 				ScrollArtifactPage(page, rowsQueued, totalRows, rows);
 				++page;
 				(rectangles, cols, rows) = GetPageOfItems(page, acceptLess: totalRows - rowsQueued <= fullPage);
+				if (PageDidNotMove)
+				{
+					Logger.Info("    The artifact inventory cannot scroll further: {0} of the {1} cards the counter names were queued. The list shows no more",
+						cardsQueued, artifactCount);
+					UserInterface.FinishScanPhase(ScanPhase.Artifacts, cardsQueued, artifactCount, "Reached the end of the inventory");
+					return;
+				}
 			}
             UserInterface.FinishScanPhase(ScanPhase.Artifacts, cardsQueued, artifactCount);
 		}
@@ -241,6 +259,14 @@ namespace InventoryKamera
 
 			if (unreadable)
 			{
+				// An artifact EXP material (the 4-star Sanctifying Essence) is kept in the artifact
+				// inventory after the artifacts. It passes the rarity filter and has no level to
+				// read: it is left out like a filtered card, not retried and reported as a failure.
+				if (IsEnhancementMaterial(card))
+				{
+					artifactImages.ForEach(i => i.Dispose());
+					return true;
+				}
 				// Leave the last capture behind for diagnostics before asking the
 				// caller to retry.
 				SaveInventoryBitmap(card, $"unreadable_artifact{id}.png");
@@ -412,15 +438,27 @@ namespace InventoryKamera
 
 		public static bool IsEnhancementMaterial(Bitmap card)
 		{
-			Rect reference = Navigation.GetAspectRatio() == new Size(16, 9) ?
-				new Rect(new Rectangle(862, 80, 327, 560)) : (Rect)new Rectangle(862, 80, 328, 640);
+			return IsEnhancementMaterial(card, Navigation.GetAspectRatio() == new Size(16, 9) ? 560 : 640);
+		}
+
+		/// <summary>
+		/// Whether a detail card is an artifact EXP material, read from the title strip along its top.
+		/// <paramref name="referenceHeight"/> is the height of that card on screen at the game's
+		/// aspect ratio: 560 for 16:9 and 640 for 16:10.
+		/// </summary>
+		internal static bool IsEnhancementMaterial(Bitmap card, int referenceHeight)
+		{
 			Bitmap nameBitmap = card.Clone(new Rect(
 				Left: 0,
 				Top: 0,
 				Right: card.Width,
-				Bottom: (int)( 38.0 / reference.Height * card.Height )), card.PixelFormat);
-			string material = ScanEnhancementMaterialName(nameBitmap);
-			return !string.IsNullOrWhiteSpace(material) && GenshinProcesor.enhancementMaterials.Contains(material.ToLower());
+				Bottom: (int)( 38.0 / referenceHeight * card.Height )), card.PixelFormat);
+			try
+			{
+				string material = ScanEnhancementMaterialName(nameBitmap);
+				return !string.IsNullOrWhiteSpace(material) && GenshinProcesor.enhancementMaterials.Contains(material.ToLower());
+			}
+			finally { nameBitmap.Dispose(); }
 		}
 
 		private static string ScanEnhancementMaterialName(Bitmap bm)
@@ -431,7 +469,7 @@ namespace InventoryKamera
 
 			// Analyze
 			string name = Regex.Replace(GenshinProcesor.AnalyzeText(n).ToLower(), @"[\W]", string.Empty, RegexOptions.None, RegexTimeouts.RegexTimeout);
-			name = GenshinProcesor.FindClosestMaterialName(name);
+			name = GenshinProcesor.FindClosestEnhancementMaterial(name);
 			n.Dispose();
 
 			return name;

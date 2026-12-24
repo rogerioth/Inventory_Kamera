@@ -29,6 +29,9 @@ namespace InventoryKamera
         public bool HasInventoryData => Characters.Count > 0 || Inventory.Size > 0;
         [JsonIgnore]
         public bool CharacterScanComplete { get; private set; } = true;
+        // Parts that failed. Their items are missing from the export, which the end of the scan says.
+        [JsonIgnore]
+        public List<ScanFailure> ScanFailures { get; } = new List<ScanFailure>();
         private int equipmentEnqueued;
         private int equipmentProcessed;
         private volatile bool reportingEquipmentProcessing;
@@ -41,6 +44,7 @@ namespace InventoryKamera
 		private readonly WeaponScraper weaponScraper;
 		private readonly ArtifactScraper artifactScraper;
 		private readonly MaterialScraper materialScraper;
+		private readonly InventoryNavigation inventoryNavigation = new InventoryNavigation();
 
 		private volatile bool b_threadCancel;
 		private readonly int NumWorkers;
@@ -85,6 +89,7 @@ namespace InventoryKamera
 				Directory.Delete("./logging/artifacts", true);
 				Directory.Delete("./logging/characters", true);
 				Directory.Delete("./logging/materials", true);
+				Directory.Delete("./logging/inventory", true);
 			}
 			catch { /* Intentionally ignored: the folders may not exist and are recreated below. */ }
 
@@ -95,7 +100,10 @@ namespace InventoryKamera
 				Directory.CreateDirectory("./logging/characters");
 				Directory.CreateDirectory("./logging/materials");
                 Directory.CreateDirectory("./logging/achievements");
+                Directory.CreateDirectory("./logging/inventory");
 			}
+			// A stop asked for while the folders are made is not a folder that could not be made.
+			catch (ThreadAbortException) { throw; }
 			catch (Exception ex)
 			{
 				Logger.Error(ex, "Could not reset the logging directory");
@@ -226,18 +234,18 @@ namespace InventoryKamera
 		{
 			UserInterface.BeginScanPhase(ScanPhase.Weapons);
 			Logger.Info("Starting weapon inventory scan");
-			// Get Weapons
-			Navigation.InventoryScreen();
-			Navigation.SelectWeaponInventory();
 			try
 			{
-                weaponScraper.ScanWeapons();
+				// The item count proves the page is on screen; until it reads, the page is entered again.
+				int weaponCount = inventoryNavigation.OpenPage("the weapon inventory scan", Navigation.SelectWeaponInventory, weaponScraper.ScanItemCount);
+				weaponScraper.ScanWeapons(weaponCount);
 			}
-			catch (FormatException ex) { UserInterface.AddError("    [FAILURE] Weapon inventory scan: " + ex.Message); }
+			catch (FormatException ex) { RecordScanFailure("Weapons", "Weapon inventory scan", ex.Message); }
 			catch (ThreadAbortException) { /* Intentionally ignored: scan is being cancelled. */ }
+			catch (InventoryNavigationException) { throw; }
 			catch (Exception ex)
 			{
-				UserInterface.AddError("    [FAILURE] Weapon inventory scan: " + ex.Message);
+				RecordScanFailure("Weapons", "Weapon inventory scan", ex.Message);
 				Logger.Debug(ex, "Weapon inventory scan exception");
 			}
 			Navigation.MainMenuScreen();
@@ -249,18 +257,18 @@ namespace InventoryKamera
 			UserInterface.BeginScanPhase(ScanPhase.Artifacts);
 			Logger.Info("Starting artifact inventory scan");
 
-			// Get Artifacts
-			Navigation.InventoryScreen();
-			Navigation.SelectArtifactInventory();
 			try
 			{
-				artifactScraper.ScanArtifacts();
+				// The item count proves the page is on screen; until it reads, the page is entered again.
+				int artifactCount = inventoryNavigation.OpenPage("the artifact inventory scan", Navigation.SelectArtifactInventory, artifactScraper.ScanItemCount);
+				artifactScraper.ScanArtifacts(artifactCount);
 			}
-			catch (FormatException ex) { UserInterface.AddError("    [FAILURE] Artifact inventory scan: " + ex.Message); }
+			catch (FormatException ex) { RecordScanFailure("Artifacts", "Artifact inventory scan", ex.Message); }
 			catch (ThreadAbortException) { /* Intentionally ignored: scan is being cancelled. */ }
+			catch (InventoryNavigationException) { throw; }
 			catch (Exception ex)
 			{
-				UserInterface.AddError("    [FAILURE] Artifact inventory scan: " + ex.Message);
+				RecordScanFailure("Artifacts", "Artifact inventory scan", ex.Message);
 				Logger.Debug(ex, "Artifact inventory scan exception");
 			}
 			Navigation.MainMenuScreen();
@@ -338,19 +346,19 @@ namespace InventoryKamera
 		{
 			UserInterface.BeginScanPhase(ScanPhase.CharacterDevelopmentItems);
 			Logger.Info("Starting character development material scan");
-			// Get Materials
-			Navigation.InventoryScreen();
-			Navigation.SelectCharacterDevelopmentInventory();
 			try
 			{
+				inventoryNavigation.OpenInventory("the character development item scan");
+				Navigation.SelectCharacterDevelopmentInventory();
 				materialScraper.SetInventoryPage(InventoryPage.CharacterDevelopmentItems);
 				materialScraper.Scan_Materials(Inventory);
 			}
-			catch (FormatException ex) { UserInterface.AddError("    [FAILURE] Character development material scan: " + ex.Message); }
+			catch (FormatException ex) { RecordScanFailure("Character Development Items", "Character development material scan", ex.Message); }
 			catch (ThreadAbortException) { /* Intentionally ignored: scan is being cancelled. */ }
+			catch (InventoryNavigationException) { throw; }
 			catch (Exception ex)
 			{
-				UserInterface.AddError("    [FAILURE] Character development material scan: " + ex.Message);
+				RecordScanFailure("Character Development Items", "Character development material scan", ex.Message);
 				Logger.Debug(ex, "Character development material scan exception");
 			}
 			Navigation.MainMenuScreen();
@@ -361,23 +369,30 @@ namespace InventoryKamera
 		{
 			UserInterface.BeginScanPhase(ScanPhase.Materials);
 			Logger.Info("Starting material inventory scan");
-			// Get Materials
-			Navigation.InventoryScreen();
-			Navigation.SelectMaterialInventory();
 			try
 			{
+				inventoryNavigation.OpenInventory("the material inventory scan");
+				Navigation.SelectMaterialInventory();
 				materialScraper.SetInventoryPage(InventoryPage.Materials);
 				materialScraper.Scan_Materials(Inventory);
 			}
-			catch (FormatException ex) { UserInterface.AddError("    [FAILURE] Material inventory scan: " + ex.Message); }
+			catch (FormatException ex) { RecordScanFailure("Materials", "Material inventory scan", ex.Message); }
 			catch (ThreadAbortException) { /* Intentionally ignored: scan is being cancelled. */ }
+			catch (InventoryNavigationException) { throw; }
 			catch (Exception ex)
 			{
-				UserInterface.AddError("    [FAILURE] Material inventory scan: " + ex.Message);
+				RecordScanFailure("Materials", "Material inventory scan", ex.Message);
 				Logger.Debug(ex, "Material inventory scan exception");
 			}
 			Navigation.MainMenuScreen();
 			Logger.Info("Finished material inventory scan");
+		}
+
+		// A part that failed is missing from the export: said in the log, and kept for the end of the scan.
+		private void RecordScanFailure(string part, string scan, string reason)
+		{
+			ScanFailures.Add(new ScanFailure(part, reason));
+			UserInterface.AddError("    [FAILURE] " + scan + ": " + reason);
 		}
 
         public bool RequestAchievementStop()
@@ -479,7 +494,7 @@ namespace InventoryKamera
 
 		private void ProcessWeaponImage(OcrImageCollection imageCollection)
 		{
-			if (weaponScraper.IsEnhancementMaterial(imageCollection.Bitmaps[0]))
+			if (WeaponScraper.IsEnhancementMaterial(imageCollection.Bitmaps[0]))
 			{
 				Logger.Debug("Enhancement Material found for weapon #{WeaponID}", imageCollection.Id);
 				weaponScraper.StopScanning = true;
@@ -489,7 +504,7 @@ namespace InventoryKamera
 			UserInterface.SetGearPictureBox(imageCollection.Bitmaps[imageCollection.Bitmaps.Count - 1]);
 
 			// Scan as weapon
-			Weapon weapon = weaponScraper.CatalogueFromBitmapsAsync(imageCollection.Bitmaps, imageCollection.Id).Result;
+			Weapon weapon = WeaponScraper.CatalogueFromBitmapsAsync(imageCollection.Bitmaps, imageCollection.Id).Result;
 			UserInterface.SetGear(imageCollection.Bitmaps[imageCollection.Bitmaps.Count - 1], weapon);
 
 			string weaponPath = $"./logging/weapons/weapon{weapon.Id}/";

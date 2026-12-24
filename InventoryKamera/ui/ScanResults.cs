@@ -29,18 +29,19 @@ namespace InventoryKamera
         private int recordCount = -1;
 
         internal ResultNode(ResultKind kind, string name, string meta, string search, IEnumerable<string> details = null,
-            bool counted = true, int rarity = 0, string element = null, bool flagged = false, bool collapsed = false)
+            ResultMarks marks = null)
         {
             Kind = kind;
             Name = name ?? string.Empty;
             Meta = meta ?? string.Empty;
             Search = (search ?? string.Empty).ToLowerInvariant();
             Details = details == null ? new string[0] : details.ToArray();
-            Counted = counted;
-            Rarity = rarity;
-            Element = element;
-            Flagged = flagged;
-            Collapsed = collapsed;
+            if (marks == null) marks = new ResultMarks();
+            Counted = marks.Counted;
+            Rarity = marks.Rarity;
+            Element = marks.Element;
+            Flagged = marks.Flagged;
+            Collapsed = marks.Collapsed;
         }
 
         public ResultKind Kind { get; }
@@ -89,6 +90,26 @@ namespace InventoryKamera
         public bool IsGroup => Kind == ResultKind.Group;
     }
 
+    /// <summary>
+    /// The optional facts of a line, bundled because they go together. Leaving them out
+    /// makes an ordinary line: counted, no rarity or element, not flagged, unfolded.
+    /// </summary>
+    internal sealed class ResultMarks
+    {
+        /// <summary>Counts as one record, rather than being a heading or a repeat of one shown elsewhere.</summary>
+        public bool Counted { get; set; } = true;
+
+        public int Rarity { get; set; }
+
+        public string Element { get; set; }
+
+        /// <summary>True when the facts are a problem, such as a row the scanner could not read.</summary>
+        public bool Flagged { get; set; }
+
+        /// <summary>True when the line starts folded, although it has children.</summary>
+        public bool Collapsed { get; set; }
+    }
+
     /// <summary>A line as shown under the current filter.</summary>
     public sealed class ResultView
     {
@@ -130,6 +151,7 @@ namespace InventoryKamera
         public HashSet<Material> DevMaterials { get; } = new HashSet<Material>();
         public AchievementScanResult Achievements { get; set; }
         public AchievementCatalog Catalog { get; set; }
+        public List<ScanFailure> Failures { get; } = new List<ScanFailure>();
     }
 
     internal sealed class CharacterFacts
@@ -186,6 +208,9 @@ namespace InventoryKamera
     {
         private static readonly string[] NoTerms = new string[0];
 
+        // Said for a fact that could not be matched to the lookup tables.
+        private const string NotRecognized = "not recognized";
+
         private ScanSnapshot(IList<ResultNode> roots, DateTime capturedAt, string note, string source, string sourceNote)
         {
             Roots = roots;
@@ -239,7 +264,9 @@ namespace InventoryKamera
             Add(roots, BuildMaterials("Materials", "materials", facts.Materials, ResultKind.Material), "material", "materials");
             Add(roots, BuildMaterials("Character Development Items", "character development items dev items", facts.DevMaterials, ResultKind.DevelopmentItem), "item", "items");
             Add(roots, BuildAchievements(facts.Achievements, facts.Catalog), "achievement", "achievements");
-            string note = roots.Count == 0 ? (source == null ? "Nothing has been scanned yet." : "This saved scan holds no records.") : null;
+            AddFailures(roots, facts.Failures);
+            string note = null;
+            if (roots.Count == 0) note = source == null ? "Nothing has been scanned yet." : "This saved scan holds no records.";
             return new ScanSnapshot(roots, capturedAt, note, source, sourceNote);
         }
 
@@ -247,37 +274,86 @@ namespace InventoryKamera
         private static ScanFacts FactsOf(InventoryKamera data)
         {
             var facts = new ScanFacts { Achievements = data.Achievements, Catalog = data.AchievementCatalog };
-            if (data.Characters != null)
-                foreach (var character in data.Characters)
-                {
-                    if (character == null) continue;
-                    var entry = new CharacterFacts
-                    {
-                        Key = character.NameGOOD, Element = character.Element, Level = character.Level, Ascended = character.Ascended,
-                        Constellation = character.Constellation
-                    };
-                    int level;
-                    if (character.Talents != null)
-                    {
-                        if (character.Talents.TryGetValue("auto", out level)) entry.Auto = level;
-                        if (character.Talents.TryGetValue("skill", out level)) entry.Skill = level;
-                        if (character.Talents.TryGetValue("burst", out level)) entry.Burst = level;
-                    }
-                    if (character.Weapon != null) entry.Weapon = Facts(character.Weapon);
-                    if (character.Artifacts != null)
-                        entry.Artifacts.AddRange(character.Artifacts.Values.Where(a => a != null)
-                            .OrderBy(a => SlotIndex(a.GearSlot)).ThenBy(a => a.GearSlot, StringComparer.Ordinal).Select(Facts));
-                    facts.Characters.Add(entry);
-                }
-            var inventory = data.Inventory;
-            if (inventory != null)
-            {
-                if (inventory.Weapons != null) facts.Weapons.AddRange(inventory.Weapons.Where(w => w != null).Select(Facts));
-                if (inventory.Artifacts != null) facts.Artifacts.AddRange(inventory.Artifacts.Where(a => a != null).Select(Facts));
-                if (inventory.Materials != null) facts.Materials.UnionWith(inventory.Materials.Where(m => m.name != null));
-                if (inventory.DevMaterials != null) facts.DevMaterials.UnionWith(inventory.DevMaterials.Where(m => m.name != null));
-            }
+            facts.Failures.AddRange(data.ScanFailures);
+            AddCharacters(facts, data.Characters);
+            AddInventory(facts, data.Inventory);
             return facts;
+        }
+
+        // A part that failed is missing from the export. Its group says so first, on a flagged line.
+        private static void AddFailures(List<ResultNode> roots, List<ScanFailure> failures)
+        {
+            foreach (var failure in failures)
+            {
+                ResultNode group = roots.FirstOrDefault(root => root.Name == failure.Part);
+                if (group == null)
+                {
+                    group = new ResultNode(ResultKind.Group, failure.Part, "not scanned", failure.Part.ToLowerInvariant(),
+                        marks: new ResultMarks { Counted = false });
+                    roots.Insert(BeforeAchievements(roots), group);
+                }
+                group.Children.Insert(0, FailureNode(failure));
+            }
+        }
+
+        private static int BeforeAchievements(List<ResultNode> roots)
+        {
+            int index = roots.FindIndex(root => root.Name == "Achievements");
+            return index < 0 ? roots.Count : index;
+        }
+
+        private static ResultNode FailureNode(ScanFailure failure)
+        {
+            var details = new[]
+            {
+                "Part: " + failure.Part,
+                "Problem: " + failure.Reason,
+                "Effect: these items are missing from the export"
+            };
+            return new ResultNode(ResultKind.Unresolved, "Not scanned", null, failure.Part.ToLowerInvariant() + " not scanned failed error " + failure.Reason.ToLowerInvariant(),
+                details, marks: new ResultMarks { Counted = false, Flagged = true });
+        }
+
+        private static void AddCharacters(ScanFacts facts, IEnumerable<Character> characters)
+        {
+            if (characters == null) return;
+            foreach (var character in characters)
+            {
+                if (character == null) continue;
+                facts.Characters.Add(Facts(character));
+            }
+        }
+
+        // A talent the scanner could not read stays at zero.
+        private static int Talent(Dictionary<string, int> talents, string key)
+        {
+            int level;
+            return talents != null && talents.TryGetValue(key, out level) ? level : 0;
+        }
+
+        private static void AddInventory(ScanFacts facts, Inventory inventory)
+        {
+            if (inventory == null) return;
+            if (inventory.Weapons != null) facts.Weapons.AddRange(inventory.Weapons.Where(w => w != null).Select(Facts));
+            if (inventory.Artifacts != null) facts.Artifacts.AddRange(inventory.Artifacts.Where(a => a != null).Select(Facts));
+            if (inventory.Materials != null) facts.Materials.UnionWith(inventory.Materials.Where(m => m.name != null));
+            if (inventory.DevMaterials != null) facts.DevMaterials.UnionWith(inventory.DevMaterials.Where(m => m.name != null));
+        }
+
+        private static CharacterFacts Facts(Character character)
+        {
+            var entry = new CharacterFacts
+            {
+                Key = character.NameGOOD, Element = character.Element, Level = character.Level, Ascended = character.Ascended,
+                Constellation = character.Constellation,
+                Auto = Talent(character.Talents, "auto"), Skill = Talent(character.Talents, "skill"),
+                Burst = Talent(character.Talents, "burst")
+            };
+            if (character.Weapon != null) entry.Weapon = Facts(character.Weapon);
+            if (character.Artifacts != null)
+                entry.Artifacts.AddRange(character.Artifacts.Values.Where(a => a != null)
+                    .OrderBy(a => SlotIndex(a.GearSlot)).ThenBy(a => a.GearSlot, StringComparer.Ordinal).Select(Facts));
+            return entry;
         }
 
         private static WeaponFacts Facts(Weapon weapon)
@@ -335,7 +411,7 @@ namespace InventoryKamera
             return views;
         }
 
-        public int CountRecords(IList<ResultView> views)
+        public static int CountRecords(IList<ResultView> views)
         {
             return views.Sum(view => view.Records);
         }
@@ -410,7 +486,7 @@ namespace InventoryKamera
         private static ResultNode BuildCharacters(List<CharacterFacts> characters)
         {
             if (characters == null || characters.Count == 0) return null;
-            var group = new ResultNode(ResultKind.Group, "Characters", null, "characters", counted: false);
+            var group = new ResultNode(ResultKind.Group, "Characters", null, "characters", marks: new ResultMarks { Counted = false });
             foreach (var character in characters.OrderBy(c => CharacterTitle(c.Key), StringComparer.OrdinalIgnoreCase)
                 .ThenBy(c => c.Key, StringComparer.Ordinal))
                 group.Children.Add(CharacterNode(character));
@@ -429,11 +505,11 @@ namespace InventoryKamera
             {
                 "Name: " + name,
                 "Key: " + character.Key,
-                "Element: " + (element ?? "not recognized"),
+                "Element: " + (element ?? NotRecognized),
                 "Level: " + character.Level + (character.Ascended ? " (ascended)" : string.Empty),
                 "Ascension: " + AscensionMath.AscensionOf(character.Level, character.Ascended, maxLevel: 100),
                 "Constellation: C" + character.Constellation,
-                "Talents: " + (talents ?? "not recognized") + "  (Normal Attack · Elemental Skill · Elemental Burst)",
+                "Talents: " + (talents ?? NotRecognized) + "  (Normal Attack · Elemental Skill · Elemental Burst)",
                 "Custom name: " + CustomName(character.Key)
             };
 
@@ -449,7 +525,7 @@ namespace InventoryKamera
                 gear.Add(ArtifactNode(artifact, false, false, name));
                 details.Add(SlotLabel(artifact.Slot) + ": " + ArtifactLine(artifact));
             }
-            var node = new ResultNode(ResultKind.Character, name, meta.ToString(), search.ToString(), details, element: element);
+            var node = new ResultNode(ResultKind.Character, name, meta.ToString(), search.ToString(), details, marks: new ResultMarks { Element = element });
             node.Children.AddRange(gear);
             return node;
         }
@@ -480,16 +556,15 @@ namespace InventoryKamera
 
         private static string Talents(CharacterFacts character)
         {
-            var parts = new List<string>(3);
-            foreach (int level in new[] { character.Auto, character.Skill, character.Burst })
-                if (level > 0) parts.Add(level.ToString(CultureInfo.InvariantCulture));
+            var parts = new[] { character.Auto, character.Skill, character.Burst }.Where(level => level > 0)
+                .Select(level => level.ToString(CultureInfo.InvariantCulture)).ToList();
             return parts.Count == 0 ? null : string.Join(" / ", parts);
         }
 
         private static ResultNode BuildWeapons(List<WeaponFacts> weapons)
         {
             if (weapons == null || weapons.Count == 0) return null;
-            var group = new ResultNode(ResultKind.Group, "Weapons", null, "weapons", counted: false);
+            var group = new ResultNode(ResultKind.Group, "Weapons", null, "weapons", marks: new ResultMarks { Counted = false });
             foreach (var weapon in weapons.OrderBy(w => Humanize(w.Key), StringComparer.OrdinalIgnoreCase).ThenByDescending(w => w.Rarity).ThenByDescending(w => w.Level))
                 group.Children.Add(WeaponNode(weapon, true, true));
             return group;
@@ -521,7 +596,7 @@ namespace InventoryKamera
                 "Locked: " + YesNo(weapon.Lock),
                 "Equipped by: " + (string.IsNullOrWhiteSpace(weapon.Equipped) ? "nobody" : CharacterTitle(weapon.Equipped))
             };
-            return new ResultNode(ResultKind.Weapon, name, meta.ToString(), search.ToString(), details, counted, weapon.Rarity);
+            return new ResultNode(ResultKind.Weapon, name, meta.ToString(), search.ToString(), details, new ResultMarks { Counted = counted, Rarity = weapon.Rarity });
         }
 
         private static string WeaponLine(WeaponFacts weapon)
@@ -533,13 +608,13 @@ namespace InventoryKamera
         private static ResultNode BuildArtifacts(List<ArtifactFacts> artifacts)
         {
             if (artifacts == null || artifacts.Count == 0) return null;
-            var group = new ResultNode(ResultKind.Group, "Artifacts", null, "artifacts", counted: false);
+            var group = new ResultNode(ResultKind.Group, "Artifacts", null, "artifacts", marks: new ResultMarks { Counted = false });
             foreach (var set in artifacts.GroupBy(a => a.SetKey ?? string.Empty, StringComparer.OrdinalIgnoreCase)
                 .OrderBy(g => SetName(g.Key), StringComparer.OrdinalIgnoreCase))
             {
                 // A long list opens with its sets folded; a short one shows the pieces at once.
-                var setNode = new ResultNode(ResultKind.Group, SetName(set.Key), null, SetName(set.Key) + " " + set.Key, counted: false,
-                    collapsed: artifacts.Count > 60);
+                var setNode = new ResultNode(ResultKind.Group, SetName(set.Key), null, SetName(set.Key) + " " + set.Key,
+                    marks: new ResultMarks { Counted = false, Collapsed = artifacts.Count > 60 });
                 foreach (var artifact in set.OrderBy(a => SlotIndex(a.Slot)).ThenByDescending(a => a.Level).ThenBy(a => a.Id))
                     setNode.Children.Add(ArtifactNode(artifact, true, true));
                 group.Children.Add(setNode);
@@ -572,11 +647,12 @@ namespace InventoryKamera
                 "Equipped by: " + (string.IsNullOrWhiteSpace(artifact.Equipped) ? "nobody" : CharacterTitle(artifact.Equipped)),
                 "Locked: " + YesNo(artifact.Lock)
             };
-            foreach (var stat in artifact.SubStats ?? Enumerable.Empty<Artifact.SubStat>())
-                if (!string.IsNullOrWhiteSpace(stat.Stat)) search.Append(' ').Append(StatLabel(stat.Stat)).Append(' ').Append(stat.Stat);
+            foreach (string stat in (artifact.SubStats ?? Enumerable.Empty<Artifact.SubStat>()).Where(s => !string.IsNullOrWhiteSpace(s.Stat))
+                .Select(s => s.Stat))
+                search.Append(' ').Append(StatLabel(stat)).Append(' ').Append(stat);
             if (owner && !string.IsNullOrWhiteSpace(artifact.Equipped)) search.Append(' ').Append(CharacterTitle(artifact.Equipped));
             if (context != null) search.Append(' ').Append(context);
-            return new ResultNode(ResultKind.Artifact, piece, meta.ToString(), search.ToString(), details, counted, artifact.Rarity);
+            return new ResultNode(ResultKind.Artifact, piece, meta.ToString(), search.ToString(), details, new ResultMarks { Counted = counted, Rarity = artifact.Rarity });
         }
 
         private static string ArtifactLine(ArtifactFacts artifact)
@@ -598,7 +674,7 @@ namespace InventoryKamera
         private static ResultNode BuildMaterials(string title, string search, IEnumerable<Material> materials, ResultKind kind)
         {
             if (materials == null) return null;
-            var group = new ResultNode(ResultKind.Group, title, null, search, counted: false);
+            var group = new ResultNode(ResultKind.Group, title, null, search, marks: new ResultMarks { Counted = false });
             foreach (var material in materials.OrderBy(m => Humanize(m.name), StringComparer.OrdinalIgnoreCase).ThenBy(m => m.name, StringComparer.Ordinal))
             {
                 string name = Humanize(material.name);
@@ -612,45 +688,118 @@ namespace InventoryKamera
         private static ResultNode BuildAchievements(AchievementScanResult result, AchievementCatalog catalog)
         {
             if (result == null || !result.HasData) return null;
+            var categories = CategoriesOf(catalog);
+            var familyById = FamiliesById(categories);
+            var familyByTier = FamiliesByTier(categories);
+            // The row with the most completed tiers stands for a family.
+            var rowByFamily = RowsByFamily(result.Observations);
+            var completed = result.Completed ?? new Dictionary<int, int>();
+            var loose = new List<int>();
+            var done = CompletedTiers(familyByTier, completed, loose);
+
+            string meta = completed.Count.ToString("N0", CultureInfo.InvariantCulture) + " completed";
+            if (result.Cancelled) meta += " · stopped";
+            else if (!result.Complete) meta += " · incomplete";
+            var group = new ResultNode(ResultKind.Group, "Achievements", meta, "achievements", AchievementDetails(result),
+                marks: new ResultMarks { Counted = false });
+            ResultNode unread = UnreadCategoriesNode(result, catalog);
+            if (unread != null) group.Children.Add(unread);
+            AddCategorySets(group, categories, done, familyById, result, rowByFamily);
+            AddLooseIds(group, loose);
+            AddUnresolvedRows(group, result.Observations, categories);
+            return group;
+        }
+
+        // A category that was not read to its end may be missing achievements. One flagged line says which.
+        // A scan saved without its report has no coverage to judge, so it is not marked.
+        private static ResultNode UnreadCategoriesNode(AchievementScanResult result, AchievementCatalog catalog)
+        {
+            if (catalog == null || result.Cancelled || result.Complete || result.Categories == null
+                || result.Categories.Count == 0) return null;
+            var unread = result.FindUnreadCategories(catalog);
+            if (unread.Count == 0) return null;
+            var lines = new List<string>
+            {
+                "Problem: " + unread.Count + " of " + catalog.Categories.Count + " categories were not read to a verified end",
+                "Effect: their achievements may be missing from the export"
+            };
+            foreach (var category in unread)
+            {
+                lines.Add("  " + category.Name + ": " + UnreadReason(result, category));
+            }
+            return new ResultNode(ResultKind.Unresolved, "Not read completely",
+                unread.Count.ToString(CultureInfo.InvariantCulture) + (unread.Count == 1 ? " category" : " categories"),
+                "not read completely achievements categories", lines.ToArray(),
+                marks: new ResultMarks { Counted = false, Flagged = true });
+        }
+
+        private static string UnreadReason(AchievementScanResult result, AchievementCategory category)
+        {
+            var scan = (result.Categories ?? Enumerable.Empty<AchievementCategoryScan>())
+                .FirstOrDefault(c => c != null && c.CategoryId == category.Id);
+            if (scan == null) return "not visited";
+            if (scan.Issues.Count == 0) return "the bottom of the list was not verified";
+            return string.Join("; ", scan.Issues);
+        }
+
+        private static IEnumerable<AchievementCategory> CategoriesOf(AchievementCatalog catalog)
+        {
+            return catalog == null ? Enumerable.Empty<AchievementCategory>() : catalog.Categories ?? Enumerable.Empty<AchievementCategory>();
+        }
+
+        private static Dictionary<int, AchievementFamily> FamiliesById(IEnumerable<AchievementCategory> categories)
+        {
             var familyById = new Dictionary<int, AchievementFamily>();
-            var familyByTier = new Dictionary<int, AchievementFamily>();
-            var categories = catalog == null ? Enumerable.Empty<AchievementCategory>() : catalog.Categories ?? Enumerable.Empty<AchievementCategory>();
             foreach (var category in categories)
                 foreach (var family in category.Families ?? Enumerable.Empty<AchievementFamily>())
-                {
                     familyById[family.Id] = family;
-                    foreach (var tier in family.Tiers ?? Enumerable.Empty<AchievementDefinition>()) familyByTier[tier.Id] = family;
-                }
+            return familyById;
+        }
 
-            // The row with the most completed tiers stands for a family.
+        private static Dictionary<int, AchievementFamily> FamiliesByTier(IEnumerable<AchievementCategory> categories)
+        {
+            var familyByTier = new Dictionary<int, AchievementFamily>();
+            foreach (var category in categories)
+                foreach (var family in category.Families ?? Enumerable.Empty<AchievementFamily>())
+                    foreach (var tier in family.Tiers ?? Enumerable.Empty<AchievementDefinition>()) familyByTier[tier.Id] = family;
+            return familyByTier;
+        }
+
+        // The row with the most completed tiers stands for a family.
+        private static Dictionary<int, AchievementObservation> RowsByFamily(IEnumerable<AchievementObservation> observations)
+        {
             var rowByFamily = new Dictionary<int, AchievementObservation>();
-            foreach (var row in result.Observations ?? Enumerable.Empty<AchievementObservation>())
+            foreach (var row in observations ?? Enumerable.Empty<AchievementObservation>())
             {
                 if (row == null || !row.FamilyId.HasValue || !string.IsNullOrEmpty(row.Error)) continue;
                 AchievementObservation known;
                 if (!rowByFamily.TryGetValue(row.FamilyId.Value, out known) || Length(row.CompletedIds) > Length(known.CompletedIds))
                     rowByFamily[row.FamilyId.Value] = row;
             }
+            return rowByFamily;
+        }
 
-            var completed = result.Completed ?? new Dictionary<int, int>();
+        // Puts each completed tier ID with its family's tiers; IDs the catalog does not describe stay loose.
+        private static Dictionary<int, List<AchievementDefinition>> CompletedTiers(Dictionary<int, AchievementFamily> familyByTier,
+            Dictionary<int, int> completed, List<int> loose)
+        {
             var done = new Dictionary<int, List<AchievementDefinition>>();
-            var loose = new List<int>();
-            foreach (var pair in completed)
+            foreach (int id in completed.Select(pair => pair.Key))
             {
                 AchievementFamily family;
-                if (!familyByTier.TryGetValue(pair.Key, out family)) { loose.Add(pair.Key); continue; }
+                if (!familyByTier.TryGetValue(id, out family)) { loose.Add(id); continue; }
                 List<AchievementDefinition> tiers;
                 if (!done.TryGetValue(family.Id, out tiers)) done[family.Id] = tiers = new List<AchievementDefinition>();
-                var tier = family.Tiers.FirstOrDefault(t => t.Id == pair.Key);
+                var tier = family.Tiers.FirstOrDefault(t => t.Id == id);
                 if (tier != null) tiers.Add(tier);
             }
+            return done;
+        }
 
-            string meta = completed.Count.ToString("N0", CultureInfo.InvariantCulture) + " completed";
-            if (result.Cancelled) meta += " · stopped";
-            else if (!result.Complete) meta += " · incomplete";
-            var group = new ResultNode(ResultKind.Group, "Achievements", meta, "achievements", AchievementDetails(result, rowByFamily.Count, loose),
-                counted: false);
-
+        private static void AddCategorySets(ResultNode group, IEnumerable<AchievementCategory> categories,
+            Dictionary<int, List<AchievementDefinition>> done, Dictionary<int, AchievementFamily> familyById,
+            AchievementScanResult result, Dictionary<int, AchievementObservation> rowByFamily)
+        {
             foreach (var category in categories)
             {
                 var nodes = done.Where(pair => familyById[pair.Key].CategoryId == category.Id)
@@ -659,32 +808,37 @@ namespace InventoryKamera
                 if (nodes.Count == 0) continue;
                 var scan = (result.Categories ?? Enumerable.Empty<AchievementCategoryScan>()).FirstOrDefault(c => c != null && c.CategoryId == category.Id);
                 var set = new ResultNode(ResultKind.Group, category.Name, nodes.Count.ToString(CultureInfo.InvariantCulture),
-                    category.Name, CategoryDetails(category, scan, nodes.Count), counted: false, collapsed: true);
+                    category.Name, CategoryDetails(category, scan, nodes.Count),
+                    marks: new ResultMarks { Counted = false, Collapsed = true });
                 set.Children.AddRange(nodes);
                 group.Children.Add(set);
             }
-            if (loose.Count > 0)
-            {
-                var set = new ResultNode(ResultKind.Group, "Completed achievement IDs", loose.Count.ToString(CultureInfo.InvariantCulture),
-                    "ids", new[] { "The achievement catalog does not describe these IDs, so only the IDs can be listed." }, counted: false);
-                foreach (int id in loose.OrderBy(id => id))
-                    set.Children.Add(new ResultNode(ResultKind.Achievement, "Achievement #" + id, "Completed", "achievement " + id,
-                        new[] { "Achievement ID: " + id }));
-                group.Children.Add(set);
-            }
+        }
 
-            var unread = (result.Observations ?? Enumerable.Empty<AchievementObservation>())
+        private static void AddLooseIds(ResultNode group, List<int> loose)
+        {
+            if (loose.Count == 0) return;
+            var set = new ResultNode(ResultKind.Group, "Completed achievement IDs", loose.Count.ToString(CultureInfo.InvariantCulture),
+                "ids", new[] { "The achievement catalog does not describe these IDs, so only the IDs can be listed." },
+                marks: new ResultMarks { Counted = false });
+            foreach (int id in loose.OrderBy(id => id))
+                set.Children.Add(new ResultNode(ResultKind.Achievement, "Achievement #" + id, "Completed", "achievement " + id,
+                    new[] { "Achievement ID: " + id }));
+            group.Children.Add(set);
+        }
+
+        private static void AddUnresolvedRows(ResultNode group, IEnumerable<AchievementObservation> observations,
+            IEnumerable<AchievementCategory> categories)
+        {
+            var unread = (observations ?? Enumerable.Empty<AchievementObservation>())
                 .Where(o => o != null && !string.IsNullOrEmpty(o.Error)).ToList();
-            if (unread.Count > 0)
-            {
-                var set = new ResultNode(ResultKind.Group, "Not recognized", unread.Count + (unread.Count == 1 ? " row" : " rows"),
-                    "not recognized", new[] { "Rows the scanner read but could not match to an achievement. Their completion is not in the export." },
-                    counted: false, collapsed: true);
-                foreach (var row in unread.OrderBy(o => o.CategoryId).ThenBy(o => o.Page).ThenBy(o => o.Top))
-                    set.Children.Add(UnresolvedNode(row, categories));
-                group.Children.Add(set);
-            }
-            return group;
+            if (unread.Count == 0) return;
+            var set = new ResultNode(ResultKind.Group, "Not recognized", unread.Count + (unread.Count == 1 ? " row" : " rows"),
+                NotRecognized, new[] { "Rows the scanner read but could not match to an achievement. Their completion is not in the export." },
+                marks: new ResultMarks { Counted = false, Collapsed = true });
+            foreach (var row in unread.OrderBy(o => o.CategoryId).ThenBy(o => o.Page).ThenBy(o => o.Top))
+                set.Children.Add(UnresolvedNode(row, categories));
+            group.Children.Add(set);
         }
 
         // Named apart from Enumerable.Count, which a method of that name would hide.
@@ -746,17 +900,18 @@ namespace InventoryKamera
                 "Page: " + row.Page,
                 "Problem: " + row.Error
             };
-            return new ResultNode(ResultKind.Unresolved, title, meta, title + " " + row.Description + " " + row.Error, details, counted: false, flagged: true);
+            return new ResultNode(ResultKind.Unresolved, title, meta, title + " " + row.Description + " " + row.Error, details,
+                marks: new ResultMarks { Counted = false, Flagged = true });
         }
 
-        private static string[] AchievementDetails(AchievementScanResult result, int families, List<int> loose)
+        private static string[] AchievementDetails(AchievementScanResult result)
         {
             var lines = new List<string>
             {
                 "Completed achievements: " + (result.Completed == null ? 0 : result.Completed.Count).ToString("N0", CultureInfo.InvariantCulture),
                 "Counter read in game: " + (result.ExpectedCompleted.HasValue ? result.ExpectedCompleted.Value.ToString(CultureInfo.InvariantCulture) : "not read") +
                     (result.FinalExpectedCompleted.HasValue ? " at the start, " + result.FinalExpectedCompleted.Value.ToString(CultureInfo.InvariantCulture) + " at the end" : string.Empty),
-                "Scan: " + (result.Cancelled ? "stopped early" : result.Complete ? "complete" : "incomplete"),
+                "Scan: " + ScanOutcome(result),
                 "Started: " + result.StartedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) +
                     (result.FinishedAt == DateTime.MinValue ? string.Empty : "   Finished: " + result.FinishedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))
             };
@@ -766,6 +921,13 @@ namespace InventoryKamera
             foreach (string issue in result.Issues ?? Enumerable.Empty<string>())
                 lines.Add("Issue: " + issue);
             return lines.ToArray();
+        }
+
+        // How the scan ended, as the details say it.
+        private static string ScanOutcome(AchievementScanResult result)
+        {
+            if (result.Cancelled) return "stopped early";
+            return result.Complete ? "complete" : "incomplete";
         }
 
         private static string[] CategoryDetails(AchievementCategory category, AchievementCategoryScan scan, int shown)
@@ -873,7 +1035,7 @@ namespace InventoryKamera
 
         public static string StatLabel(string key)
         {
-            if (string.IsNullOrWhiteSpace(key)) return "not recognized";
+            if (string.IsNullOrWhiteSpace(key)) return NotRecognized;
             switch (key)
             {
                 case "hp": return "HP";

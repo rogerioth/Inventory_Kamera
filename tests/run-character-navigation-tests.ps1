@@ -11,6 +11,8 @@ param(
     [string]$CharacterOcrCaptureDirectory,
     [Parameter(HelpMessage='Replay saved character frames against a warm display tint; every frame must keep its screen identity (issue #48).')]
     [string]$WhiteCaptureDirectory,
+    [Parameter(HelpMessage='Replay the saved frames of confirmed second passes (tolerant_detection..._<State>.png) through real recognition; each must be recognized again.')]
+    [string]$ScreenCaptureDirectory,
     [string]$PaimonScreenshotPath,
     [string]$DependencyDirectory,
     [string]$CompilerPath,
@@ -29,6 +31,7 @@ if ($PaneCaptureDirectory) { $testArguments += @('--pane-capture-directory', (Re
 if ($CountCaptureDirectory) { $testArguments += @('--count-capture-directory', (Resolve-Path -LiteralPath $CountCaptureDirectory).Path) }
 if ($CharacterOcrCaptureDirectory) { $testArguments += @('--character-ocr-capture-directory', (Resolve-Path -LiteralPath $CharacterOcrCaptureDirectory).Path) }
 if ($WhiteCaptureDirectory) { $testArguments += @('--white-capture-directory', (Resolve-Path -LiteralPath $WhiteCaptureDirectory).Path) }
+if ($ScreenCaptureDirectory) { $testArguments += @('--screen-capture-directory', (Resolve-Path -LiteralPath $ScreenCaptureDirectory).Path) }
 if ($PaimonScreenshotPath) { $testArguments += @('--paimon-screenshot', (Resolve-Path -LiteralPath $PaimonScreenshotPath).Path) }
 
 # Fake navigation invokes only the controller's injected callbacks. Compile the

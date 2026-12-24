@@ -226,17 +226,7 @@ namespace InventoryKamera
             bool hasExactTitle;
             var candidates = CollectMatchingCandidates(category, observed, out hasExactTitle);
             candidates = candidates.OrderByDescending(candidate => candidate.Score).ToList();
-            if (candidates.Count == 0)
-            {
-                // Do not change ordinary title thresholds. A digit confused with O in a short
-                // title needs independent, strong evidence before it can be repaired.
-                if (!hasExactTitle)
-                {
-                    var repaired = ResolveConfusableTitle(category, observed.NormalizedTitle, observed.NormalizedDescription, observed.ObservedNumbers, reward);
-                    if (repaired != null) return repaired;
-                }
-                return Failure("No catalog achievement matches the title, description, numbers and reward.");
-            }
+            if (candidates.Count == 0) return ResolveWithoutNearTitle(category, observed, hasExactTitle, reward);
             var best = candidates[0];
             if (best.Score < 86) return Failure("Achievement recognition confidence is too low.", best.Score);
             var otherFamily = candidates.FirstOrDefault(candidate => candidate.Family.Id != best.Family.Id);
@@ -257,6 +247,27 @@ namespace InventoryKamera
             internal bool HasExactTitle;
             internal List<string> ObservedNumbers;
             internal int? Reward;
+        }
+
+        /// <summary>No title is near enough; only exact independent evidence can still identify the row.</summary>
+        private static AchievementMatch ResolveWithoutNearTitle(AchievementCategory category, ObservedAchievement observed,
+            bool hasExactTitle, int? reward)
+        {
+            // Do not change ordinary title thresholds. A digit confused with O in a short
+            // title needs independent, strong evidence before it can be repaired.
+            if (hasExactTitle) return Unmatched();
+            var repaired = ResolveConfusableTitle(category, observed.NormalizedTitle, observed.NormalizedDescription,
+                observed.ObservedNumbers, reward);
+            if (repaired != null) return repaired;
+            var retitled = ResolveRetitledAchievement(category, observed.NormalizedTitle, observed.NormalizedDescription,
+                observed.ObservedNumbers, reward);
+            if (retitled != null) return retitled;
+            return Unmatched();
+        }
+
+        private static AchievementMatch Unmatched()
+        {
+            return Failure("No catalog achievement matches the title, description, numbers and reward.");
         }
 
         private static List<Candidate> CollectMatchingCandidates(AchievementCategory category, ObservedAchievement observed,
@@ -348,6 +359,50 @@ namespace InventoryKamera
                 }
             }
             return candidates;
+        }
+
+        /// <summary>
+        /// The game can show a title differently from the catalog: "The Path He Walked" is listed as
+        /// "The Road He Walked", with the same description. When no title is close enough, the
+        /// description identifies the achievement instead. It must be nearly the description of
+        /// exactly one catalog achievement in the category, 90% or more alike so that an OCR word
+        /// dropped or added does not matter, with the same reward and numbers; the titles must still
+        /// be near enough to be the same words.
+        /// </summary>
+        private static AchievementMatch ResolveRetitledAchievement(AchievementCategory category, string title,
+            string description, List<string> observedNumbers, int? reward)
+        {
+            if (!reward.HasValue || description.Length < 24) return null;
+            // The nearest title first, among the tiers the observed description fits.
+            var candidates = category.Families.SelectMany(family => family.Tiers, (family, tier) => new
+                {
+                    Family = family,
+                    Tier = tier,
+                    Score = RetitledTitleScore(tier, title, description, observedNumbers, reward.Value)
+                })
+                .Where(entry => entry.Score >= 60)
+                .OrderByDescending(entry => entry.Score)
+                .ToList();
+            if (candidates.Count == 0) return null;
+            var best = candidates[0];
+            if (candidates.Any(candidate => candidate.Tier.Id != best.Tier.Id))
+            {
+                bool otherFamily = candidates.Any(candidate => candidate.Family.Id != best.Family.Id);
+                return new AchievementMatch { Family = best.Family, Confidence = best.Score, Error = otherFamily
+                    ? "The description belongs to catalog achievements with other titles, so this row stays unmatched."
+                    : "The description is shared by several tiers of one catalog achievement whose titles differ." };
+            }
+            return new AchievementMatch { Family = best.Family, Tier = best.Tier, Confidence = best.Score,
+                Note = "matched by its description; the catalog lists it as \"" + best.Tier.Name + "\"" };
+        }
+
+        /// <summary>How near the observed title is to a tier that the observed description fits; below zero when it does not fit.</summary>
+        private static double RetitledTitleScore(AchievementDefinition tier, string title, string description,
+            List<string> observedNumbers, int reward)
+        {
+            if (tier.Reward != reward || !observedNumbers.SequenceEqual(ExtractNumbers(tier.Description))
+                || Similarity(description, Normalize(tier.Description)) < 90) return -1;
+            return Similarity(title, Normalize(tier.Name));
         }
 
         private static AchievementMatch Failure(string error, double confidence = 0)

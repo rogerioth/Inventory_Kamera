@@ -63,6 +63,18 @@ namespace InventoryKamera
         private int prevColumn = 0;
         private int prevRow = 0;
 
+        // The page GetPageOfItems just located, against the one before it. A scroll that could
+        // not move the grid a whole page, because the inventory ends there, shows rows that were
+        // captured already: the card the game still has selected is the last of them.
+        protected int RowsAlreadyCaptured { get; private set; }
+        protected bool PageDidNotMove { get; private set; }
+        private Color[][] lastPageCells;
+
+        // A card of a page that turned looks like the one in the same cell before it turned
+        // within this distance (0-255): a page turned shows other cards, a grid that could not
+        // scroll shows the same.
+        private const int SameCellDistance = 6;
+
         public InventoryScraper() 
         {
             materialPages = new List<InventoryPage>();
@@ -446,6 +458,9 @@ namespace InventoryKamera
                     int itemPerPage = (inventoryPage != InventoryPage.Artifacts || !Navigation.IsNormal) ? 40 : 32;
                     var probe = new ItemPageProbe(screenshot, processedScreenshot, pageNum, acceptLess);
                     DetectItemPage(probe, itemPerPage);
+                    // Before the grid is drawn on the screenshot for the log: it can cover a card's frame.
+                    if (probe.Rectangles != null || prevRect != null)
+                        CompareWithLastPage(screenshot, probe.Rectangles ?? prevRect, probe.Rectangles != null ? probe.Cols : prevColumn);
 
                     if (Properties.Settings.Default.LogScreenshots && probe.Rectangles != null)
                     {
@@ -543,6 +558,125 @@ namespace InventoryKamera
             }
             while (itemCount != itemPerPage && weight < 1 && counter < 25);
             probe.Weight = weight;
+        }
+
+        // The grid of the page just located is kept, cell by cell, to be compared with the next one.
+        private void CompareWithLastPage(Bitmap frame, List<Rectangle> rectangles, int cols)
+        {
+            Color[][] cells = SampleCells(frame, rectangles);
+            PageDidNotMove = SameCells(lastPageCells, cells);
+            RowsAlreadyCaptured = SelectedRow(frame, rectangles, cols) + 1;
+            lastPageCells = cells;
+        }
+
+        /// <summary>
+        /// The row of the card the game still has selected from the page before, or -1 when the
+        /// grid moved a whole page and it went out of sight. The last card of a page is clicked in
+        /// the last column, so that is where it is looked for, above the last row: the pointer
+        /// rests there until the next card is clicked, and lights the card under it the same way.
+        /// </summary>
+        internal static int SelectedRow(Bitmap frame, List<Rectangle> rectangles, int cols)
+        {
+            int rows = rectangles.Count / cols;
+            for (int row = 0; row < rows - 1; row++)
+                if (HasWhiteFrame(frame, rectangles[row * cols + cols - 1])) return row;
+            return -1;
+        }
+
+        /// <summary>
+        /// Whether a card carries the white frame the game draws around the selected card and
+        /// the one under the pointer. It lies from a few pixels outside the cell the grid
+        /// detection drew to a few inside, and keeps clear of the badges in the corners.
+        /// </summary>
+        internal static bool HasWhiteFrame(Bitmap frame, Rectangle cell)
+        {
+            int reach = Math.Max(4, cell.Height / 12);
+            // A white region lying over the grid has no frame to find: around a frame, none of it is.
+            Point[] around =
+            {
+                new Point(cell.Left - 2 * reach, cell.Top - 2 * reach), new Point(cell.Right + 2 * reach, cell.Top - 2 * reach),
+                new Point(cell.Left - 2 * reach, cell.Bottom + 2 * reach), new Point(cell.Right + 2 * reach, cell.Bottom + 2 * reach)
+            };
+            if (around.Any(point => Within(frame, point) && IsWhite(frame.GetPixel(point.X, point.Y)))) return false;
+            return WhiteLine(frame, cell, vertical: true, cell.Left, 1)
+                && WhiteLine(frame, cell, vertical: false, cell.Top, 1)
+                && WhiteLine(frame, cell, vertical: true, cell.Right, -1);
+        }
+
+        // Whether a white line runs along the middle of one side of a cell.
+        private static bool WhiteLine(Bitmap frame, Rectangle cell, bool vertical, int edge, int inward)
+        {
+            int reach = Math.Max(4, cell.Height / 12);
+            int margin = Math.Max(10, cell.Height / 6);
+            int from = (vertical ? cell.Top : cell.Left) + margin;
+            int to = (vertical ? cell.Bottom : cell.Right) - margin;
+            for (int offset = -reach; offset <= reach / 2; offset++)
+                if (MostlyWhite(frame, vertical, edge + inward * offset, from, to)) return true;
+            return false;
+        }
+
+        // Whether three fifths of the points along a line are white.
+        private static bool MostlyWhite(Bitmap frame, bool vertical, int at, int from, int to)
+        {
+            int white = 0, counted = 0;
+            for (int along = from; along < to; along += 2)
+            {
+                Point point = vertical ? new Point(at, along) : new Point(along, at);
+                if (!Within(frame, point)) continue;
+                counted++;
+                if (IsWhite(frame.GetPixel(point.X, point.Y))) white++;
+            }
+            return counted > 0 && white * 5 >= counted * 3;
+        }
+
+        private static bool Within(Bitmap frame, Point point)
+        {
+            return point.X >= 0 && point.Y >= 0 && point.X < frame.Width && point.Y < frame.Height;
+        }
+
+        private static bool IsWhite(Color color)
+        {
+            return Math.Min(color.R, Math.Min(color.G, color.B)) >= 235;
+        }
+
+        /// <summary>Eight points by eight over each cell: enough to tell the card in it from another.</summary>
+        internal static Color[][] SampleCells(Bitmap frame, List<Rectangle> rectangles)
+        {
+            var cells = new Color[rectangles.Count][];
+            for (int i = 0; i < rectangles.Count; i++)
+            {
+                Rectangle cell = rectangles[i];
+                var points = new Color[64];
+                for (int row = 0; row < 8; row++)
+                    for (int column = 0; column < 8; column++)
+                        points[row * 8 + column] = frame.GetPixel(
+                            cell.Left + (int)(cell.Width * (0.12 + 0.76 * column / 7)),
+                            cell.Top + (int)(cell.Height * (0.10 + 0.80 * row / 7)));
+                cells[i] = points;
+            }
+            return cells;
+        }
+
+        /// <summary>
+        /// Whether a grid shows the cards it showed before the last scroll, which could not move
+        /// it: the inventory ends there. Half of the cells agreeing is enough: a tooltip may
+        /// cover the rest.
+        /// </summary>
+        internal static bool SameCells(Color[][] before, Color[][] now)
+        {
+            if (before == null || before.Length != now.Length || now.Length == 0) return false;
+            int same = 0;
+            for (int i = 0; i < now.Length; i++)
+                if (Distance(before[i], now[i]) < SameCellDistance) same++;
+            return same * 2 >= now.Length;
+        }
+
+        private static int Distance(Color[] before, Color[] now)
+        {
+            int sum = 0;
+            for (int i = 0; i < before.Length; i++)
+                sum += Math.Abs(before[i].R - now[i].R) + Math.Abs(before[i].G - now[i].G) + Math.Abs(before[i].B - now[i].B);
+            return sum / (before.Length * 3);
         }
 
         /// <summary>

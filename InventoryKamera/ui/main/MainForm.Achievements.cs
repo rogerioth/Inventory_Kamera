@@ -16,6 +16,16 @@ namespace InventoryKamera
                 control.Enabled = enabled;
         }
 
+        /// <summary>
+        /// Achievements are chosen one run at a time: the option starts unchecked at every launch,
+        /// whatever the previous run left, so the long achievement scan never runs unasked. The
+        /// other scan items keep their last state.
+        /// </summary>
+        internal static void ResetAchievementChoice()
+        {
+            Properties.Settings.Default.ScanAchievements = false;
+        }
+
         private void UpdateAchievementProgress(AchievementScanResult result, AchievementCategory category, int page)
         {
             int visited = result.Categories.Count(coverage => coverage.ReachedBottom);
@@ -74,13 +84,25 @@ namespace InventoryKamera
             }
         }
 
+        // The achievements confirmed so far are saved when a scan stops or fails. None confirmed
+        // is nothing to save: the stop came before the first one, or before the achievements at all.
+        internal static bool ExportConfirmedAchievements(AchievementScanResult result, Func<bool> export)
+        {
+            if (!result.HasData)
+            {
+                Logger.Info("No achievement had been confirmed; no achievement export was written");
+                return true;
+            }
+            return export();
+        }
+
         private void RecordAchievementFailure(bool selected, string directory, Exception exception)
         {
             if (!selected || data == null) return;
             data.Achievements.Complete = false;
             data.Achievements.Issues.Add(exception.Message);
             data.Achievements.FinishedAt = DateTime.UtcNow;
-            ExportAchievements(directory);
+            ExportConfirmedAchievements(data.Achievements, () => ExportAchievements(directory));
         }
 
         private void InitializeAchievementMenu()

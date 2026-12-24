@@ -870,6 +870,8 @@ namespace InventoryKamera
             }
             observation.FamilyId = match.Family.Id;
             observation.MatchedId = match.Tier.Id;
+            if (match.Note != null)
+                Logger.Info("Achievement '{0}' {1} (id {2}).", observation.Title, match.Note, match.Tier.Id);
             observation.Confidence = Math.Min(match.Confidence, Math.Min(title.Confidence, description.Confidence));
             Reconcile(observation, match.Family, match.Tier);
         }
@@ -891,6 +893,7 @@ namespace InventoryKamera
             }
             string state = string.Join(" ", readings);
             bool hasProgress = TryReadStateEvidence(observation, state);
+            if (!observation.Claimable && HasClaimButton(pixels, geometry, bounds)) observation.Claimable = true;
             if (!observation.CompletedText && !observation.Claimable && !hasProgress)
             {
                 state = RereadStateColumn(frame, geometry, bounds, readings, observation);
@@ -939,6 +942,36 @@ namespace InventoryKamera
             return count >= Math.Max(5, geometry.X(7));
         }
 
+        /// <summary>Whether a row's state column shows the red Claim button of an achieved, unclaimed achievement.</summary>
+        internal static bool HasClaimButton(Bitmap frame, Rectangle bounds)
+        {
+            if (frame == null) throw new ArgumentNullException(nameof(frame));
+            var geometry = new Geometry(frame);
+            using (var pixels = new Pixels(frame)) return HasClaimButton(pixels, geometry, bounds);
+        }
+
+        // A claimable achievement shows a red Claim button where the Completed stamp is. Its
+        // white label is not tan text, so the state column reads nothing; the button is known
+        // by its color, as a band of red at least as tall and wide as the button is.
+        private static bool HasClaimButton(Pixels pixels, Geometry geometry, Rectangle bounds)
+        {
+            int lines = 0;
+            for (int y = bounds.Top + geometry.Y(20); y < bounds.Bottom - geometry.Y(30); ++y)
+            {
+                int red = 0;
+                for (int x = geometry.X(1668); x < geometry.X(1810); ++x)
+                    if (IsClaimButtonRed(pixels.Get(x, y))) ++red;
+                if (red >= geometry.X(50)) ++lines;
+            }
+            return lines >= geometry.Y(12);
+        }
+
+        private static bool IsClaimButtonRed(Color c)
+        {
+            return c.R >= 150 && c.R <= 215 && c.G >= 60 && c.G <= 125 && c.B >= 45 && c.B <= 110
+                && c.R - c.G >= 65 && c.G - c.B <= 35;
+        }
+
         private static bool TryReadStateEvidence(AchievementObservation observation, string state)
         {
             observation.CompletedText = HasCompletedStampText(state, observation.CompletionDate);
@@ -975,14 +1008,17 @@ namespace InventoryKamera
             return state;
         }
 
-        private static bool HasCompletedStampText(string text, string validDate)
+        /// <summary>
+        /// Whether the state column carries the Completed stamp. The stamp's narrow lowercase l is
+        /// sometimes read as i or 1, and its m as ni ("Conipleted"): those glyphs are repaired only
+        /// alongside a separately validated date; Reconcile still requires matching filled stars
+        /// and rejects unfinished progress.
+        /// </summary>
+        internal static bool HasCompletedStampText(string text, string validDate)
         {
             if (Regex.IsMatch(text ?? "", @"\bcompleted\b", RegexOptions.IgnoreCase, RegexTimeouts.RegexTimeout)) return true;
-            // The narrow lowercase l in this stamp is sometimes read as i/1.
-            // Repair that one glyph only alongside a separately validated date;
-            // Reconcile still requires matching filled stars and rejects unfinished progress.
             return !string.IsNullOrEmpty(validDate)
-                && Regex.IsMatch(text ?? "", @"\bcomp[i1]eted\b", RegexOptions.IgnoreCase, RegexTimeouts.RegexTimeout);
+                && Regex.IsMatch(text ?? "", @"\bco(?:mp|nip)[il1]eted\b", RegexOptions.IgnoreCase, RegexTimeouts.RegexTimeout);
         }
 
         internal static void Reconcile(AchievementObservation observation, AchievementFamily family,

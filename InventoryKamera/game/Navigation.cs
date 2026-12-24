@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using WindowsInput;
@@ -246,14 +247,7 @@ namespace InventoryKamera
 			return GetAspectRatio() == new Size(8, 5) ? 800.0 : 720.0;
 		}
 
-		public static void InventoryScreen()
-		{
-			sim.Keyboard.KeyPress(escapeKey);
-			SystemWait(Speed.UI);
-			sim.Keyboard.KeyPress(inventoryKey);
-			SystemWait(Speed.UI);
-		}
-
+		// The inventory is entered through InventoryNavigation, which reads the screen first.
 		public static void MainMenuScreen()
 		{
 			sim.Keyboard.KeyPress(escapeKey);
@@ -325,6 +319,34 @@ namespace InventoryKamera
 
 		[DllImport("user32.dll")]
 		private static extern bool IsWindow(IntPtr hwnd);
+
+		[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+		private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int maximum);
+
+		[DllImport("user32.dll")]
+		private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+
+		/// <summary>
+		/// The window that is in front of the game, or null when the game itself has the focus.
+		/// A capture is a copy of the screen, so such a window explains a frame that does not show the game.
+		/// </summary>
+		internal static string ForegroundWindowDescription()
+		{
+			IntPtr foreground = GetForegroundWindow();
+			if (foreground == IntPtr.Zero || foreground == GameWindowHandle) return null;
+			var title = new StringBuilder(120);
+			GetWindowText(foreground, title, title.Capacity);
+			uint processId;
+			GetWindowThreadProcessId(foreground, out processId);
+			string process = "unknown process";
+			try
+			{
+				using (Process owner = Process.GetProcessById((int)processId)) process = owner.ProcessName;
+			}
+			catch (ThreadAbortException) { throw; }
+			catch (Exception ex) { Logger.Debug(ex, "The process of the foreground window could not be named"); }
+			return "\"" + title + "\" (" + process + ")";
+		}
 
 		internal static bool TryRefocusGame(out string reason)
 		{
