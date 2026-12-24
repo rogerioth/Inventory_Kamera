@@ -20,7 +20,7 @@ The first token-backed PR analysis also passed its quality gate and published
    `x64`. These builds run sequentially because their intermediate output is shared.
 2. Runs the default achievement, character-navigation, inventory-navigation,
    log-panel, artifact-database, material-quantity, and lookup-update harnesses
-   against the x64 output: **54 grouped checks**.
+   against the x64 output: **72 grouped checks**.
 
 The achievement, character-navigation, inventory-navigation, log-panel,
 artifact-database and lookup-update runners share one compile-and-run recipe,
@@ -106,7 +106,7 @@ Sonar token through the account's security settings and replace its CircleCI
 value; never put it in repository files or badge URLs.
 
 The harness results are **not coverage measurements**. No coverage report is
-currently generated or imported; coverage must not be inferred from the 54
+currently generated or imported; coverage must not be inferred from the 72
 checks or filled with invented values.
 
 The project is assigned **Inventory Kamera - new code**, a project-specific copy
