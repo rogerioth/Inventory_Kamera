@@ -255,11 +255,14 @@ namespace InventoryKamera
             finally { list.EndUpdate(); }
             ResetOrder();
             bool exists = !string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder);
-            empty.Text = scans.Count > 0 ? null
-                : exists
-                    ? "There are no saved scans in this folder yet." + Environment.NewLine + "A scan is saved there by File → Export Scanned Data."
-                    : "This folder does not exist:" + Environment.NewLine + folder + Environment.NewLine + Environment.NewLine +
-                      "It is the output folder of the main window. A scan is saved there by File → Export Scanned Data.";
+            if (scans.Count > 0)
+                empty.Text = null;
+            else if (exists)
+                empty.Text = "There are no saved scans in this folder yet." + Environment.NewLine +
+                    "A scan is saved there by File → Export Scanned Data.";
+            else
+                empty.Text = "This folder does not exist:" + Environment.NewLine + folder + Environment.NewLine +
+                    Environment.NewLine + "It is the output folder of the main window. A scan is saved there by File → Export Scanned Data.";
             empty.Visible = scans.Count == 0;
             tips.SetToolTip(folderLabel, folder);
             openFolderLink.Enabled = exists;
@@ -345,7 +348,13 @@ namespace InventoryKamera
             sortColumn = column;
             list.ListViewItemSorter = new RowOrder(column, descending);
             for (int i = 0; i < HeaderText.Length; i++)
-                list.Columns[i].Text = HeaderText[i] + (i == column ? (descending ? " ▼" : " ▲") : string.Empty);
+                list.Columns[i].Text = HeaderText[i] + (i == column ? Arrow(descending) : string.Empty);
+        }
+
+        // The arrow after the heading of the sorted column, pointing the way it sorts.
+        private static string Arrow(bool down)
+        {
+            return down ? " ▼" : " ▲";
         }
 
         // Newest first, as the folder was listed, with no heading marked.

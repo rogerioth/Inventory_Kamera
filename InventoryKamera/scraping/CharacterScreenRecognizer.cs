@@ -243,13 +243,8 @@ namespace InventoryKamera
                 return Finish(result, CharacterScreenState.Talents, evidence);
             if (HasUniqueSelectedTalentsMarker(frame, geometry))
             {
-                int levels = Math.Max(CountLevelLabels(right), ReadLightTalentLevelRows(frame, geometry, evidence));
-                if (levels >= 3 || levels >= 1 && ReadTalentDemoControl(frame, geometry, evidence))
-                {
-                    evidence.Add("Talents established by verified sidebar, unique selected Talents marker and " + levels +
-                        " right Lv rows; fewer-than-three-row alternative additionally requires Talent Demo");
-                    return Finish(result, CharacterScreenState.Talents, evidence);
-                }
+                CharacterScreenRecognition talents = ResolveSelectedTalentsPane(frame, geometry, evidence, result, right);
+                if (talents != null) return talents;
             }
             bool constellationSelected = HasSelectedConstellationMarker(frame, geometry);
             int circles = CountConstellationCircles(frame, geometry, constellationSelected);
@@ -325,6 +320,27 @@ namespace InventoryKamera
                 (hud.PartyKeys >= 3 && hud.ActionKey))
                 return Finish(result, CharacterScreenState.Gameplay, evidence);
             return null;
+        }
+
+        /// <summary>The Talents pane under its uniquely selected sidebar entry, or null when the talent list is not in evidence.</summary>
+        private static CharacterScreenRecognition ResolveSelectedTalentsPane(Bitmap frame, Geometry geometry,
+            List<string> evidence, CharacterScreenRecognition result, string right)
+        {
+            int levels = Math.Max(CountLevelLabels(right), ReadLightTalentLevelRows(frame, geometry, evidence));
+            if (levels < 2)
+            {
+                // A level raised by a constellation is written in cyan, which the white-text
+                // threshold thins out until "Lv. 12" no longer reads. Read the talent list
+                // once more without it, before the pane needs the slower second pass.
+                string relaxed = ReadTolerantPaneText(frame, geometry.TopRect(1400, 100, 485, 815),
+                    text => CountLevelLabels(text) >= 2, evidence, "right-pane unthresholded", CountLevelLabels);
+                levels = Math.Max(levels, CountLevelLabels(relaxed));
+            }
+            bool demo = levels == 1 && ReadTalentDemoControl(frame, geometry, evidence);
+            if (!IsTalentListShowing(levels, demo)) return null;
+            evidence.Add("Talents established by verified sidebar, unique selected Talents marker and " + levels +
+                " Lv labels" + (demo ? " plus the Talent Demo control" : string.Empty) + "; no other pane shows a level label");
+            return Finish(result, CharacterScreenState.Talents, evidence);
         }
 
         /// <summary>Relaxed selected-sidebar diamond/label markers, all mutually exclusive by construction.</summary>
@@ -524,7 +540,7 @@ namespace InventoryKamera
             string right = ReadTolerantPaneText(frame, geometry.TopRect(1400, 100, 485, 815),
                 text => CountLevelLabels(text) >= 2, evidence, "talent right-pane", CountLevelLabels);
             int levels = Math.Max(CountLevelLabels(right), ReadLightTalentLevelRows(frame, geometry, evidence));
-            evidence.Add($"relaxed talent Lv labels={levels}; requires >=2, or >=1 plus Talent Demo (strict requires3 or the same control alternative)");
+            evidence.Add($"relaxed talent Lv labels={levels}; requires >=2, or >=1 plus Talent Demo, as the strict pass does with the selected marker");
             if (levels >= 2 || levels >= 1 && ReadTalentDemoControl(frame, geometry, evidence))
             {
                 if (levels < 2) evidence.Add("one right Lv row independently corroborated by Talent Demo control");
@@ -613,6 +629,16 @@ namespace InventoryKamera
             return HasTolerantSelectedSidebarMarker(frame, geometry, 434)
                 && !HasTolerantSelectedSidebarMarker(frame, geometry, 154)
                 && !HasTolerantSelectedSidebarMarker(frame, geometry, 364);
+        }
+
+        /// <summary>
+        /// Whether the talent list is showing under a uniquely selected Talents entry: two of its
+        /// three level labels, or one together with the Talent Demo control. Level labels belong to
+        /// the talent list alone, so they cannot turn another selected pane into this one.
+        /// </summary>
+        internal static bool IsTalentListShowing(int levelLabels, bool talentDemoControl)
+        {
+            return levelLabels >= 2 || levelLabels == 1 && talentDemoControl;
         }
 
         private static bool HasConstellationDetailLabel(string text)

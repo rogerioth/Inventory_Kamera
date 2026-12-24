@@ -22,12 +22,23 @@ namespace InventoryKamera
         void Scroll(bool categories, int signedNotches);
         void PressKey(VirtualKeyCode key);
         void Wait(int milliseconds);
+        /// <summary>Brings the game window back in front when another window covers it; false when Windows does not allow it.</summary>
+        bool Refocus(out string reason);
     }
 
     internal sealed class AchievementNavigation : IAchievementNavigation
     {
         private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
         public Bitmap Capture() { return Navigation.CaptureWindow(); }
+        public bool Refocus(out string reason)
+        {
+            string inFront = Navigation.ForegroundWindowDescription();
+            bool focused = Navigation.TryRefocusGame(out reason);
+            if (inFront != null)
+                Logger.Info("Achievement scan: {0} was in front of the game; bringing the game window back {1}", inFront,
+                    focused ? "succeeded" : "failed: " + reason);
+            return focused;
+        }
         public void Click(double x, double y)
         {
             int targetX = (int)(x * Navigation.GetWidth()), targetY = (int)(y * Navigation.GetHeight());
@@ -145,13 +156,44 @@ namespace InventoryKamera
         }
     }
 
+    /// <summary>
+    /// The screen readings a scan depends on. The defaults read the captured frames; the offline
+    /// checks script them to run a whole scan, including its failures, without the game.
+    /// </summary>
+    internal sealed class AchievementScanReaders
+    {
+        internal Func<Bitmap, bool> DetailScreen = AchievementRecognizer.IsDetailScreen;
+        internal Func<Bitmap, List<AchievementCategoryEntryOnScreen>> Sidebar { get; set; }
+        internal Func<Bitmap, AchievementCategory, int, List<AchievementObservation>> Page { get; set; }
+        internal Func<Bitmap, int?> CompletedTotal = AchievementRecognizer.ReadCompletedTotal;
+    }
+
     /// <summary>Walks category and achievement lists without entering achievement names in search.</summary>
     public sealed class AchievementScraper
     {
         private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
-        private const string CategorySelectionIssue = "Category could not be selected or verified.";
+        internal const string CategorySelectionIssue = "Category could not be selected or verified.";
+        internal const string ListLostIssue = "The achievement list closed or changed during scanning; the rest of this category was not read.";
+        internal const string ListStalledIssue = "List stopped moving before the scrollbar reached its bottom.";
+        internal const string NoRowsIssue = "No complete achievement rows could be read.";
+        internal const string PageLimitIssue = "Achievement list exceeded the page limit.";
+        internal const string LostOverlapIssue = "Scrolling lost row overlap; scan coverage cannot be verified.";
+        // A fresh list and a verified screen can give these categories a second chance.
+        private static readonly string[] RetryableIssues = { CategorySelectionIssue, ListLostIssue, ListStalledIssue, NoRowsIssue };
         private const int MaximumSidebarRecoveries = 3;
         private const int MaximumNavigationEvidence = 160;
+        // A capture that is not the list is repeated this many times before its category is left incomplete.
+        private const int MaximumLostCaptures = 3;
+        private const int PageRecaptureWait = 600;
+        // A list that no longer moves, with its scrollbar short of the bottom, is driven this many more ways.
+        private const int MaximumStallRecoveries = 3;
+        private const int StationaryPageLimit = 2;
+        private const int RepeatScrollRecovery = 1;
+        private const int ReverseNudgeRecovery = 2;
+        private const int StallNudgeNotches = 6;
+        private const int StallSmallNotches = 2;
+        private const int StallSmallSteps = 3;
+        private const int MaximumPages = 1000;
         private const string CategoryEvidencePrefix = "category_";
         private const string AchievementsLogDirectory = "logging/achievements";
         private const string SidebarResetContext = "reset_";
@@ -163,6 +205,8 @@ namespace InventoryKamera
         private readonly IAchievementNavigation navigation;
         private readonly Func<Bitmap, List<AchievementCategoryEntryOnScreen>> sidebarReader;
         private readonly Func<Bitmap, bool> detailScreenReader;
+        private readonly Func<Bitmap, AchievementCategory, int, List<AchievementObservation>> pageReader;
+        private readonly Func<Bitmap, int?> completedTotalReader;
         private readonly Dictionary<int, string> selectionFailures = new Dictionary<int, string>();
         private CancellationToken cancellation;
         private int sidebarRecoveries, navigationEvidence;
@@ -177,18 +221,20 @@ namespace InventoryKamera
         }
 
         public AchievementScraper(AchievementCatalog catalog, IAchievementNavigation navigation = null)
-            : this(catalog, navigation, null, null)
+            : this(catalog, navigation, null)
         {
         }
 
-        internal AchievementScraper(AchievementCatalog catalog, IAchievementNavigation navigation,
-            Func<Bitmap, List<AchievementCategoryEntryOnScreen>> readSidebar, Func<Bitmap, bool> isDetailScreen)
+        internal AchievementScraper(AchievementCatalog catalog, IAchievementNavigation navigation, AchievementScanReaders readers)
         {
             this.catalog = catalog;
             recognizer = new AchievementRecognizer(catalog);
             this.navigation = navigation ?? new AchievementNavigation();
-            sidebarReader = readSidebar ?? new Func<Bitmap, List<AchievementCategoryEntryOnScreen>>(recognizer.ReadCategories);
-            detailScreenReader = isDetailScreen ?? new Func<Bitmap, bool>(AchievementRecognizer.IsDetailScreen);
+            readers = readers ?? new AchievementScanReaders();
+            sidebarReader = readers.Sidebar ?? recognizer.ReadCategories;
+            detailScreenReader = readers.DetailScreen;
+            pageReader = readers.Page ?? recognizer.ReadPage;
+            completedTotalReader = readers.CompletedTotal;
         }
 
         public void Scan(AchievementScanResult result, CancellationToken cancellationToken)
@@ -203,7 +249,7 @@ namespace InventoryKamera
             try
             {
                 OpenAchievements();
-                using (var frame = Capture()) result.ExpectedCompleted = AchievementRecognizer.ReadCompletedTotal(frame);
+                using (var frame = Capture()) result.ExpectedCompleted = completedTotalReader(frame);
                 if (!result.ExpectedCompleted.HasValue)
                     result.Issues.Add("The game's completed achievement total could not be read.");
                 ResetSidebar();
@@ -217,10 +263,11 @@ namespace InventoryKamera
                     consecutiveSelectionFailures = ScanFirstPassCategory(result, coverage, category, accumulator,
                         consecutiveSelectionFailures);
                 }
-                var missed = result.Categories.Where(x => x.Issues.Contains(CategorySelectionIssue)).ToList();
-                if (missed.Count > 0)
-                    RetryMissedCategories(result, missed, accumulator);
-                using (var frame = Capture()) result.FinalExpectedCompleted = AchievementRecognizer.ReadCompletedTotal(frame);
+                // The other categories come first, so a category that needs a second chance never costs them.
+                var incomplete = result.Categories.Where(x => x.Issues.Any(IsRetryableIssue)).ToList();
+                if (incomplete.Count > 0)
+                    RetryIncompleteCategories(result, incomplete, accumulator);
+                using (var frame = Capture()) result.FinalExpectedCompleted = completedTotalReader(frame);
             }
             catch (OperationCanceledException ex)
             {
@@ -241,7 +288,7 @@ namespace InventoryKamera
             {
                 if (!result.Cancelled && !cancellation.IsCancellationRequested && !result.FinalExpectedCompleted.HasValue)
                 {
-                    try { using (var frame = Capture()) result.FinalExpectedCompleted = AchievementRecognizer.ReadCompletedTotal(frame); }
+                    try { using (var frame = Capture()) result.FinalExpectedCompleted = completedTotalReader(frame); }
                     catch (Exception ex) { Logger.Debug(ex, "Could not read the final completed achievement total"); }
                 }
                 accumulator.Finish(catalog);
@@ -283,19 +330,27 @@ namespace InventoryKamera
             consecutiveSelectionFailures = 0;
             selectionFailures.Remove(category.Id);
             Logger.Info("Scanning achievements: {0}", category.Name);
-            ScanCategory(result, coverage, category, accumulator);
+            TryScanCategory(result, coverage, category, accumulator);
             Progress?.Invoke(result, category, coverage.Pages);
             return consecutiveSelectionFailures;
         }
 
-        private void RetryMissedCategories(AchievementScanResult result, List<AchievementCategoryScan> missed,
+        /// <summary>Whether a fresh list and a verified screen can give a category another chance.</summary>
+        internal static bool IsRetryableIssue(string issue)
+        {
+            return RetryableIssues.Contains(issue);
+        }
+
+        private void RetryIncompleteCategories(AchievementScanResult result, List<AchievementCategoryScan> incomplete,
             AchievementScanAccumulator accumulator)
         {
-            // Finish visiting the rest before recovering an uncertain selection.
-            // Restarting the sidebar gives missed labels another chance in a fresh position.
-            Logger.Info("Retrying {0} achievement categories that could not be selected", missed.Count);
-            ResetSidebar("selection_retry");
-            foreach (var coverage in missed)
+            // Finish visiting the rest before retrying. Selecting a category again gives it a
+            // fresh list, and restarting the sidebar gives unreadable labels another position.
+            Logger.Info("Retrying {0} achievement categories that were not read completely", incomplete.Count);
+            // A window that covered the game is the usual reason an attempt was cut short.
+            RefocusGame();
+            ResetSidebar("retry");
+            foreach (var coverage in incomplete)
             {
                 CheckStop();
                 var category = catalog.Categories.Single(x => x.Id == coverage.CategoryId);
@@ -305,11 +360,31 @@ namespace InventoryKamera
                     Logger.Warn("Achievement category {0} '{1}' still could not be selected: {2}; preserving partial results", category.Id, category.Name, lastSelectionFailure);
                     continue;
                 }
-                coverage.Issues.Remove(CategorySelectionIssue);
+                coverage.Issues.RemoveAll(IsRetryableIssue);
                 selectionFailures.Remove(category.Id);
-                Logger.Info("Scanning achievements: {0} (selection retry)", category.Name);
-                ScanCategory(result, coverage, category, accumulator);
+                Logger.Info("Scanning achievements: {0} (retry)", category.Name);
+                TryScanCategory(result, coverage, category, accumulator);
                 Progress?.Invoke(result, category, coverage.Pages);
+            }
+        }
+
+        /// <summary>
+        /// Walks one category. A failure while walking is recorded on that category alone: whether the
+        /// scan can go on is decided by the next selection, which verifies the screen before any input.
+        /// </summary>
+        private void TryScanCategory(AchievementScanResult result, AchievementCategoryScan coverage,
+            AchievementCategory category, AchievementScanAccumulator accumulator)
+        {
+            try
+            {
+                ScanCategory(result, coverage, category, accumulator);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (ThreadAbortException) { throw; }
+            catch (Exception ex)
+            {
+                coverage.Issues.Add(ex.Message);
+                Logger.Warn(ex, "Achievement category {0} '{1}' could not be scanned", category.Id, category.Name);
             }
         }
 
@@ -323,13 +398,13 @@ namespace InventoryKamera
         {
             using (var frame = Capture())
             {
-                if (AchievementRecognizer.IsDetailScreen(frame)) return true;
-                if (AchievementRecognizer.ReadCompletedTotal(frame).HasValue)
+                if (detailScreenReader(frame)) return true;
+                if (completedTotalReader(frame).HasValue)
                 {
                     navigation.Click(.10, .25);
                     Pause(800);
                     using (var details = Capture())
-                        if (AchievementRecognizer.IsDetailScreen(details)) return true;
+                        if (detailScreenReader(details)) return true;
                     throw new InvalidOperationException("Could not open an achievement category from the overview.");
                 }
             }
@@ -364,8 +439,8 @@ namespace InventoryKamera
         {
             using (var overview = Capture())
             {
-                if (AchievementRecognizer.IsDetailScreen(overview)) return true;
-                if (!AchievementRecognizer.ReadCompletedTotal(overview).HasValue)
+                if (detailScreenReader(overview)) return true;
+                if (!completedTotalReader(overview).HasValue)
                 {
                     SaveNavigationFrame(overview, "achievements_click_failed");
                     throw new InvalidOperationException("The Achievements screen could not be verified after clicking. See logging/achievements for the before/after screenshots.");
@@ -374,7 +449,7 @@ namespace InventoryKamera
             navigation.Click(.10, .25);
             Pause(800);
             using (var details = Capture())
-                if (AchievementRecognizer.IsDetailScreen(details)) return true;
+                if (detailScreenReader(details)) return true;
             throw new InvalidOperationException("The game did not open the achievement list.");
         }
 
@@ -408,6 +483,7 @@ namespace InventoryKamera
         internal bool SelectCategory(AchievementCategory category)
         {
             var search = new SidebarSearchState();
+            bool refocused = false;
             LastSelectionFailureKind = AchievementSelectionFailureKind.SearchLimit;
             lastSelectionFailure = "Sidebar search exceeded its bounded attempt limit.";
             Logger.Info("Selecting achievement category {0} '{1}' (order {2})", category.Id, category.Name, category.Order);
@@ -419,7 +495,12 @@ namespace InventoryKamera
                 {
                     if (!VerifySelectionDetail(frame, category, "select"))
                     {
-                        return false;
+                        // Another window in front of the game is the usual reason: one attempt to bring
+                        // the game back, then the capture is repeated before this counts as a failure.
+                        if (refocused || !RefocusGame()) return false;
+                        refocused = true;
+                        Pause(PageRecaptureWait);
+                        continue;
                     }
                     CategoryStepEvaluation evaluation = EvaluateSidebarSelectionStep(frame, category, attempt, search);
                     if (evaluation.Resolved.HasValue)
@@ -740,7 +821,7 @@ namespace InventoryKamera
 
         private enum CategoryScanStep
         {
-            Advance, RetryPage, Done
+            Advance, RetryPage, Recapture, Resume, Done
         }
 
         /// <summary>Scroll coverage bookkeeping carried across the pages of one category scan.</summary>
@@ -750,19 +831,24 @@ namespace InventoryKamera
             internal string PreviousSignature;
             internal int Stationary;
             internal int Step = 28;
+            internal int LostCaptures;
+            internal int StallRecoveries;
         }
 
-        private void ScanCategory(AchievementScanResult result, AchievementCategoryScan coverage,
+        internal void ScanCategory(AchievementScanResult result, AchievementCategoryScan coverage,
             AchievementCategory category, AchievementScanAccumulator accumulator)
         {
             // Reset only the right-hand list, independently of sidebar scrolling.
             ResetAchievementList();
+            // A retry replaces the earlier attempt's page count; its rows were kept by the accumulator.
+            coverage.Pages = 0;
+            coverage.ReachedBottom = false;
             var walk = new CategoryWalkState();
-            // While-loop form of the former `for (page = 1; page <= 1000; page++)`:
-            // the retry path below (`continue`) re-reads the same page number,
-            // exactly like the previous `page--; continue;` plus loop increment.
+            // While-loop form of the former `for (page = 1; page <= 1000; page++)`: the paths below that
+            // repeat a page (`continue`) read the same page number again, exactly like the previous
+            // `page--; continue;` plus loop increment.
             int page = 1;
-            while (page <= 1000)
+            while (page <= MaximumPages)
             {
                 CheckStop();
                 CategoryScanStep outcome;
@@ -772,24 +858,25 @@ namespace InventoryKamera
                 }
                 if (outcome == CategoryScanStep.Done) return;
                 if (outcome == CategoryScanStep.RetryPage) continue;
+                if (outcome == CategoryScanStep.Recapture) { Pause(PageRecaptureWait); continue; }
+                if (outcome == CategoryScanStep.Resume) { ResumeStalledList(category, page, walk); continue; }
                 navigation.Scroll(false, walk.Step);
                 Pause(400);
                 page++;
             }
-            coverage.Issues.Add("Achievement list exceeded the page limit.");
+            coverage.Issues.Add(PageLimitIssue);
         }
 
         private CategoryScanStep ReadCategoryPage(AchievementScanResult result, AchievementCategoryScan coverage,
             AchievementCategory category, AchievementScanAccumulator accumulator, Bitmap frame, int page,
             CategoryWalkState walk)
         {
-            if (!AchievementRecognizer.IsDetailScreen(frame))
-                throw new InvalidOperationException("The achievement list closed or changed during scanning.");
-            var rows = recognizer.ReadPage(frame, category, page);
+            if (!detailScreenReader(frame)) return ReadLostList(coverage, category, page, walk, frame);
+            var rows = pageReader(frame, category, page);
             string signature = string.Join("|", rows.Select(x => AchievementScanAccumulator.Identity(x) + ":" + x.Top));
             if (rows.Count == 0)
             {
-                coverage.Issues.Add("No complete achievement rows could be read.");
+                coverage.Issues.Add(NoRowsIssue);
                 SaveFrame(frame, category.Id, page);
                 return CategoryScanStep.Done;
             }
@@ -800,16 +887,143 @@ namespace InventoryKamera
             Progress?.Invoke(result, category, page);
             Logger.Debug("Achievement page {0}: OCR {1}, reused {2}, wheel notches {3}",
                 page, recognizer.LastOcrRowCount, recognizer.LastReusedRowCount, walk.Step);
+            walk.LostCaptures = 0;
             if (Properties.Settings.Default.LogScreenshots || rows.Any(x => !string.IsNullOrEmpty(x.Error)))
                 SaveFrame(frame, category.Id, page);
-            walk.Stationary = walk.PreviousSignature == signature ? walk.Stationary + 1 : 0;
-            if (ReachedCategoryBottom(coverage, frame, walk.Stationary)) return CategoryScanStep.Done;
-            if (walk.Previous != null && !ScrollbarAtBottom(frame))
+            bool scrollbarAtBottom = ScrollbarAtBottom(frame);
+            if (walk.Previous != null && !scrollbarAtBottom)
                 walk.Step = AdjustScrollStep(walk.Step, walk.Previous, rows,
                     (int)(963.0 / 1080 * frame.Height) - AchievementRecognizer.GetAchievementListTop(frame));
+            // The page before this one: walk.PreviousSignature already holds the current page.
+            string previousSignature = walk.PreviousSignature;
             walk.Previous = rows;
             walk.PreviousSignature = signature;
+            var motion = MeasureListMotion(walk, previousSignature, signature, scrollbarAtBottom);
+            if (motion == ListMotion.AtBottom)
+            {
+                coverage.ReachedBottom = true;
+                return CategoryScanStep.Done;
+            }
+            if (motion == ListMotion.Stalled)
+                return TryResumeStalledList(coverage, category, page, walk, frame) ? CategoryScanStep.Resume : CategoryScanStep.Done;
             return CategoryScanStep.Advance;
+        }
+
+        /// <summary>
+        /// A capture that is not the achievement list is repeated a bounded number of times. The most
+        /// it costs is the rest of its category: the categories after it are still visited.
+        /// </summary>
+        private CategoryScanStep ReadLostList(AchievementCategoryScan coverage, AchievementCategory category, int page,
+            CategoryWalkState walk, Bitmap frame)
+        {
+            walk.LostCaptures++;
+            string evidence = SaveNavigationFrame(frame, CategoryEvidencePrefix + category.Id + "_page_" + page + "_detail_missing");
+            Logger.Warn("Achievement category {0} '{1}' page {2}: the capture is not the achievement list ({3}); capture {4}/{5}; evidence {6}",
+                category.Id, category.Name, page, DescribeForeignFrame(frame), walk.LostCaptures, MaximumLostCaptures,
+                evidence ?? "navigation evidence limit reached");
+            if (walk.LostCaptures >= MaximumLostCaptures)
+            {
+                coverage.Issues.Add(ListLostIssue);
+                return CategoryScanStep.Done;
+            }
+            // Another window in front of the game is the usual reason; bring the game back once.
+            if (walk.LostCaptures == 1) RefocusGame();
+            return CategoryScanStep.Recapture;
+        }
+
+        /// <summary>What a capture showed instead of the list, from the frame alone.</summary>
+        private static string DescribeForeignFrame(Bitmap frame)
+        {
+            if (IsUniformFrame(frame)) return "a blank capture";
+            try
+            {
+                if (AchievementRecognizer.ReadCompletedTotal(frame).HasValue) return "the category overview";
+            }
+            catch (ThreadAbortException) { throw; }
+            catch (Exception ex) { Logger.Debug(ex, "The capture that is not the achievement list could not be described"); }
+            return "another screen or window was over the list";
+        }
+
+        private static bool IsUniformFrame(Bitmap frame)
+        {
+            const int Rows = 3, Columns = 6, Tolerance = 8, White = 255;
+            int minimum = White, maximum = 0;
+            for (int row = 0; row < Rows; row++)
+                for (int column = 0; column < Columns; column++)
+                {
+                    Color color = frame.GetPixel((2 * column + 1) * frame.Width / (2 * Columns),
+                        (2 * row + 1) * frame.Height / (2 * Rows));
+                    int light = (color.R + color.G + color.B) / 3;
+                    minimum = Math.Min(minimum, light);
+                    maximum = Math.Max(maximum, light);
+                }
+            return maximum - minimum <= Tolerance;
+        }
+
+        /// <summary>Brings the game window back when another window is in front of it.</summary>
+        private bool RefocusGame()
+        {
+            string reason;
+            if (navigation.Refocus(out reason)) return true;
+            Logger.Warn("Achievement scan: the game window could not be brought back in front: {0}", reason);
+            return false;
+        }
+
+        private enum ListMotion
+        {
+            Moving, AtBottom, Stalled
+        }
+
+        /// <summary>Whether the list moved since the page before, and otherwise whether its end is proven.</summary>
+        private static ListMotion MeasureListMotion(CategoryWalkState walk, string previousSignature, string signature,
+            bool scrollbarAtBottom)
+        {
+            walk.Stationary = previousSignature == signature ? walk.Stationary + 1 : 0;
+            if (walk.Stationary == 0) return ListMotion.Moving;
+            // No movement alone can mean lost focus; a bottom thumb is also required.
+            if (scrollbarAtBottom) return ListMotion.AtBottom;
+            return walk.Stationary < StationaryPageLimit ? ListMotion.Moving : ListMotion.Stalled;
+        }
+
+        /// <summary>
+        /// A list that stopped short of its bottom is driven again in up to three ways. When none
+        /// moves it, the category stays incomplete; the retry at the end gives it a fresh list.
+        /// </summary>
+        private static bool TryResumeStalledList(AchievementCategoryScan coverage, AchievementCategory category, int page,
+            CategoryWalkState walk, Bitmap frame)
+        {
+            if (walk.StallRecoveries < MaximumStallRecoveries) return true;
+            SaveFrame(frame, category.Id, page);
+            coverage.Issues.Add(ListStalledIssue);
+            Logger.Warn("Achievement category {0} '{1}': the list stopped moving before its scrollbar reached its bottom on page {2}, after {3} recovery attempts",
+                category.Id, category.Name, page, MaximumStallRecoveries);
+            return false;
+        }
+
+        /// <summary>One recovery attempt for a stalled list. Only wheel input over the list is sent.</summary>
+        private void ResumeStalledList(AchievementCategory category, int page, CategoryWalkState walk)
+        {
+            walk.StallRecoveries++;
+            Logger.Warn("Achievement category {0}: the list did not move on page {1} and its scrollbar is not at the bottom; recovery {2}/{3}",
+                category.Id, page, walk.StallRecoveries, MaximumStallRecoveries);
+            // A list that lost the input focus ignores the wheel, so the game gets the focus again first.
+            string reason;
+            navigation.Refocus(out reason);
+            if (walk.StallRecoveries == RepeatScrollRecovery)
+                navigation.Scroll(false, walk.Step);
+            else if (walk.StallRecoveries == ReverseNudgeRecovery)
+            {
+                navigation.Scroll(false, -StallNudgeNotches);
+                Pause(400);
+                navigation.Scroll(false, walk.Step);
+            }
+            else
+                for (int attempt = 0; attempt < StallSmallSteps; attempt++)
+                {
+                    navigation.Scroll(false, StallSmallNotches);
+                    Pause(400);
+                }
+            Pause(400);
         }
 
         private CategoryScanStep UndoLostOverlapStep(AchievementCategoryScan coverage, Bitmap frame,
@@ -820,7 +1034,7 @@ namespace InventoryKamera
             Pause(400);
             if (walk.Step == 1)
             {
-                coverage.Issues.Add("Scrolling lost row overlap; scan coverage cannot be verified.");
+                coverage.Issues.Add(LostOverlapIssue);
                 SaveFrame(frame, category.Id, page);
                 return CategoryScanStep.Done;
             }
@@ -830,19 +1044,6 @@ namespace InventoryKamera
             // Retry the same page number: the step change above undoes
             // the gap-creating scroll, so this page is read again.
             return CategoryScanStep.RetryPage;
-        }
-
-        private static bool ReachedCategoryBottom(AchievementCategoryScan coverage, Bitmap frame, int stationary)
-        {
-            if (stationary >= 2 || stationary >= 1 && ScrollbarAtBottom(frame))
-            {
-                // No movement alone can mean lost focus; a bottom thumb is also required.
-                coverage.ReachedBottom = ScrollbarAtBottom(frame);
-                if (!coverage.ReachedBottom)
-                    coverage.Issues.Add("List stopped moving before the scrollbar reached its bottom.");
-                return true;
-            }
-            return false;
         }
 
         internal static int AdjustScrollStep(int currentStep, IList<AchievementObservation> previous,
@@ -933,7 +1134,7 @@ namespace InventoryKamera
                     string signature = SidebarSignature(frame, entries);
                     stationary = signature == last ? stationary + 1 : 0;
                     last = signature;
-                    if (!AchievementRecognizer.IsDetailScreen(frame) || stationary >= 2 || attempt == 19)
+                    if (!detailScreenReader(frame) || stationary >= 2 || attempt == 19)
                     {
                         string path = SaveNavigationFrame(frame, "sidebar_reset_" + context + "_failed");
                         Logger.Warn("Achievement sidebar reset failed ({0}), attempt {1}/20, stationary {2}, thumb {3}, top {4}, bottom {5}; evidence {6}; entries {7}",
@@ -963,7 +1164,7 @@ namespace InventoryKamera
                 {
                     var entries = ReadSidebar(frame, "before_recovery", null, sidebarRecoveries);
                     SaveNavigationFrame(frame, "sidebar_before_recovery_" + sidebarRecoveries);
-                    if (!AchievementRecognizer.IsDetailScreen(frame))
+                    if (!detailScreenReader(frame))
                     {
                         Logger.Warn("Achievement sidebar recovery stopped: detail screen was not verified; entries {0}", FormatSidebar(entries));
                         return false;
@@ -974,8 +1175,8 @@ namespace InventoryKamera
                 Pause(800);
                 using (var overview = Capture())
                 {
-                    bool detail = AchievementRecognizer.IsDetailScreen(overview);
-                    int? total = AchievementRecognizer.ReadCompletedTotal(overview);
+                    bool detail = detailScreenReader(overview);
+                    int? total = completedTotalReader(overview);
                     SaveNavigationFrame(overview, "sidebar_recovery_overview_" + sidebarRecoveries);
                     Logger.Info("Achievement sidebar recovery overview: detail {0}, completed total {1}", detail, total?.ToString() ?? UnreadableLabel);
                     if (detail || !total.HasValue) return false;
@@ -985,7 +1186,7 @@ namespace InventoryKamera
                 Pause(800);
                 using (var detail = Capture())
                 {
-                    bool verified = AchievementRecognizer.IsDetailScreen(detail);
+                    bool verified = detailScreenReader(detail);
                     SaveNavigationFrame(detail, "sidebar_recovery_detail_" + sidebarRecoveries);
                     Logger.Info("Achievement sidebar recovery detail screen verified: {0}", verified);
                     if (!verified) return false;

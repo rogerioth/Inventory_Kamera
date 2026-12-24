@@ -52,7 +52,16 @@ namespace InventoryKamera
                 int cardsRemaining = weaponCount - cardsQueued;
                 // Go through each "page" of items and queue. In the event that not a full page of
                 // items are scrolled to, offset the index of rectangle to start clicking from
-                for (int i = cardsRemaining < fullPage ? (rows - (totalRows - rowsQueued)) * cols : 0; i < rectangles.Count; i++)
+                int first = cardsRemaining < fullPage ? (rows - (totalRows - rowsQueued)) * cols : 0;
+                // As for artifacts: a scroll that could not move the grid a whole page leaves rows
+                // that were captured already, which the card still selected tells from the new ones.
+                if (page > 0 && RowsAlreadyCaptured > first / cols)
+                {
+                    Logger.Info("    The inventory scrolled {0} of {1} rows: {2} rows of this page were captured already and are skipped",
+                        rows - RowsAlreadyCaptured, rows, RowsAlreadyCaptured);
+                    first = RowsAlreadyCaptured * cols;
+                }
+                for (int i = first; i < rectangles.Count; i++)
                 {
                     Rectangle item = rectangles[i];
                     QueueWeaponCard(item, cardsQueued, offset);
@@ -70,6 +79,13 @@ namespace InventoryKamera
                 ScrollWeaponPage(rowsQueued, totalRows, rows, ref offset);
                 ++page;
                 (rectangles, cols, rows) = GetPageOfItems(page, acceptLess: totalRows - rowsQueued <= fullPage);
+                if (PageDidNotMove)
+                {
+                    Logger.Info("    The weapon inventory cannot scroll further: {0} of the {1} cards the counter names were queued. The list shows no more",
+                        cardsQueued, weaponCount);
+                    UserInterface.FinishScanPhase(ScanPhase.Weapons, cardsQueued, weaponCount, "Reached the end of the inventory");
+                    return;
+                }
             }
             UserInterface.FinishScanPhase(ScanPhase.Weapons, cardsQueued, weaponCount);
         }
@@ -239,7 +255,7 @@ namespace InventoryKamera
             return GenshinProcesor.CopyBitmap(card, region);
         }
 
-        public async Task<Weapon> CatalogueFromBitmapsAsync(List<Bitmap> bm, int id)
+        public static async Task<Weapon> CatalogueFromBitmapsAsync(List<Bitmap> bm, int id)
 		{
 			Logger.Info("Starting scan of weapon #{0}\n    Scanning weapon #{0}'s name and rarity...\n    Scanning weapon #{0}'s level, ascension and refinement...\n    Scanning weapon #{0}'s lock and equipped character...", id);
 			// Init Variables
@@ -308,13 +324,13 @@ namespace InventoryKamera
 			return new Weapon(name, level, ascended, refinementLevel, locked, equippedCharacter, id, rarity);
 		}
 
-        public bool IsEnhancementMaterial(Bitmap nameBitmap)
+        public static bool IsEnhancementMaterial(Bitmap nameBitmap)
 		{
 			string material = ScanEnchancementOreName(nameBitmap);
 			return !string.IsNullOrWhiteSpace(material) && GenshinProcesor.enhancementMaterials.Contains(material.ToLower());
 		}
 
-		public string ScanEnchancementOreName(Bitmap bm)
+		public static string ScanEnchancementOreName(Bitmap bm)
 		{
 			// Analyze
 			string name = GenshinProcesor.FindClosestMaterialName(ScanItemName(bm), minConfidence: 95);

@@ -44,7 +44,15 @@ namespace InventoryKamera
         /// <summary>What else was saved with the inventory file.</summary>
         public string SourceNote => InventoryPath != null && AchievementPath != null ? " + achievements" : null;
 
-        public string Contents => InventoryPath == null ? "Achievements" : AchievementPath == null ? "Inventory" : "Inventory + achievements";
+        public string Contents
+        {
+            get
+            {
+                if (InventoryPath == null) return "Achievements";
+                if (AchievementPath == null) return "Inventory";
+                return "Inventory + achievements";
+            }
+        }
 
         public override string ToString()
         {
@@ -96,6 +104,13 @@ namespace InventoryKamera
             var inventory = new List<SavedScan>();
             // Keyed by what follows the prefix, which is the same for the files of one export.
             var achievements = new Dictionary<string, SavedScan>(StringComparer.Ordinal);
+            Collect(files, inventory, achievements);
+            return Pair(inventory, achievements).OrderByDescending(s => s.SavedAt).ThenBy(s => s.Title, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        // Sorts the file names into the inventory exports and the achievement files of each export.
+        private static void Collect(List<string> files, List<SavedScan> inventory, Dictionary<string, SavedScan> achievements)
+        {
             foreach (string path in files)
             {
                 string name = Path.GetFileName(path);
@@ -114,16 +129,17 @@ namespace InventoryKamera
                 if (!achievements.TryGetValue(key, out known) || report)
                     achievements[key] = new SavedScan(time, null, path, match.Groups[3].Success, Length(path));
             }
+        }
 
+        // The achievements are written a moment before the inventory, so files whose names
+        // lie within a minute of each other are one scan.
+        private static List<SavedScan> Pair(List<SavedScan> inventory, Dictionary<string, SavedScan> achievements)
+        {
+            var scans = new List<SavedScan>();
             var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (SavedScan scan in inventory.OrderBy(s => s.SavedAt))
             {
-                // The achievements are written a moment before the inventory, so files whose names
-                // lie within a minute of each other are one scan.
-                SavedScan partner = achievements.Values
-                    .Where(a => !used.Contains(a.AchievementPath) && Math.Abs((a.SavedAt - scan.SavedAt).TotalSeconds) <= 60)
-                    .OrderBy(a => Math.Abs((a.SavedAt - scan.SavedAt).TotalSeconds))
-                    .FirstOrDefault();
+                SavedScan partner = Closest(scan, achievements, used);
                 if (partner == null)
                 {
                     scans.Add(scan);
@@ -133,7 +149,16 @@ namespace InventoryKamera
                 scans.Add(new SavedScan(scan.SavedAt, scan.InventoryPath, partner.AchievementPath, partner.Partial, scan.Size + partner.Size));
             }
             scans.AddRange(achievements.Values.Where(a => !used.Contains(a.AchievementPath)));
-            return scans.OrderByDescending(s => s.SavedAt).ThenBy(s => s.Title, StringComparer.OrdinalIgnoreCase).ToList();
+            return scans;
+        }
+
+        // The nearest achievement file still free, or null when none lies within a minute.
+        private static SavedScan Closest(SavedScan scan, Dictionary<string, SavedScan> achievements, HashSet<string> used)
+        {
+            return achievements.Values
+                .Where(a => !used.Contains(a.AchievementPath) && Math.Abs((a.SavedAt - scan.SavedAt).TotalSeconds) <= 60)
+                .OrderBy(a => Math.Abs((a.SavedAt - scan.SavedAt).TotalSeconds))
+                .FirstOrDefault();
         }
 
         /// <summary>
@@ -154,7 +179,15 @@ namespace InventoryKamera
                 throw new InvalidDataException(Path.GetFileName(path) + " is not a GOOD export.");
 
             var characters = new Dictionary<string, CharacterFacts>(StringComparer.OrdinalIgnoreCase);
-            foreach (JObject entry in Objects(good["characters"]))
+            ReadCharacters(good["characters"], characters, facts);
+            ReadWeapons(good["weapons"], characters, facts);
+            ReadArtifacts(good["artifacts"], characters, facts);
+            ReadMaterials(good["materials"], facts);
+        }
+
+        private static void ReadCharacters(JToken token, Dictionary<string, CharacterFacts> characters, ScanFacts facts)
+        {
+            foreach (JObject entry in Objects(token))
             {
                 string key = Text(entry["key"]);
                 if (string.IsNullOrWhiteSpace(key)) continue;
@@ -170,8 +203,11 @@ namespace InventoryKamera
                 characters[key] = character;
                 facts.Characters.Add(character);
             }
+        }
 
-            foreach (JObject entry in Objects(good["weapons"]))
+        private static void ReadWeapons(JToken token, Dictionary<string, CharacterFacts> characters, ScanFacts facts)
+        {
+            foreach (JObject entry in Objects(token))
             {
                 var weapon = new WeaponFacts
                 {
@@ -188,8 +224,11 @@ namespace InventoryKamera
                     owner.Weapon = weapon;
                 facts.Weapons.Add(weapon);
             }
+        }
 
-            foreach (JObject entry in Objects(good["artifacts"]))
+        private static void ReadArtifacts(JToken token, Dictionary<string, CharacterFacts> characters, ScanFacts facts)
+        {
+            foreach (JObject entry in Objects(token))
             {
                 var artifact = new ArtifactFacts
                 {
@@ -205,10 +244,13 @@ namespace InventoryKamera
                 if (!owner.Artifacts.Any(worn => string.Equals(worn.Slot, artifact.Slot, StringComparison.OrdinalIgnoreCase)))
                     owner.Artifacts.Add(artifact);
             }
+        }
 
-            // The export keeps one list for the materials and the development items together, so
-            // they are shown together.
-            var materials = good["materials"] as JObject;
+        // The export keeps one list for the materials and the development items together, so
+        // they are shown together.
+        private static void ReadMaterials(JToken token, ScanFacts facts)
+        {
+            var materials = token as JObject;
             if (materials == null) return;
             foreach (var property in materials.Properties())
             {
@@ -233,25 +275,31 @@ namespace InventoryKamera
         {
             var json = ReadObject(path);
             if (Path.GetFileName(path).StartsWith(ReportPrefix, StringComparison.OrdinalIgnoreCase))
-            {
-                facts.Achievements = json["scan"]?.ToObject<AchievementScanResult>();
-                if (facts.Achievements == null) throw new InvalidDataException(Path.GetFileName(path) + " holds no scan.");
-            }
+                ReadReport(path, json, facts);
             else
-            {
-                // paimon.moe's file lists each completed achievement under its category, and nothing else.
-                var byCategory = json["achievement"] as JObject;
-                if (byCategory == null) throw new InvalidDataException(Path.GetFileName(path) + " holds no achievements.");
-                var result = new AchievementScanResult { Complete = !partial };
-                foreach (var category in byCategory.Properties())
-                    foreach (JProperty achievement in category.Value.OfType<JProperty>())
-                        if (achievement.Value.Type == JTokenType.Boolean && (bool)achievement.Value)
-                            result.Completed[Number(achievement.Name)] = Number(category.Name);
-                facts.Achievements = result;
-            }
+                ReadByCategory(path, partial, json, facts);
             // The names come from the catalog, which is read from the lookup tables.
             try { facts.Catalog = AchievementCatalog.Load(); }
             catch (Exception ex) { Logger.Warn(ex, "The achievement catalog could not be loaded for a saved scan"); }
+        }
+
+        private static void ReadReport(string path, JObject json, ScanFacts facts)
+        {
+            facts.Achievements = json["scan"]?.ToObject<AchievementScanResult>();
+            if (facts.Achievements == null) throw new InvalidDataException(Path.GetFileName(path) + " holds no scan.");
+        }
+
+        // paimon.moe's file lists each completed achievement under its category, and nothing else.
+        private static void ReadByCategory(string path, bool partial, JObject json, ScanFacts facts)
+        {
+            var byCategory = json["achievement"] as JObject;
+            if (byCategory == null) throw new InvalidDataException(Path.GetFileName(path) + " holds no achievements.");
+            var result = new AchievementScanResult { Complete = !partial };
+            foreach (var category in byCategory.Properties())
+                foreach (JProperty achievement in category.Value.OfType<JProperty>())
+                    if (achievement.Value.Type == JTokenType.Boolean && (bool)achievement.Value)
+                        result.Completed[Number(achievement.Name)] = Number(category.Name);
+            facts.Achievements = result;
         }
 
         // The element as the lookup tables name it. The Traveler is saved as "Traveler" plus it.

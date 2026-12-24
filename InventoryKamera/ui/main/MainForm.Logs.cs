@@ -35,6 +35,10 @@ namespace InventoryKamera
         private const int LogTrimChunk = 200;
         private const int LogTrimChunkCharacters = 50000;
 
+        // The log panel's height, in the 96-dpi pixels the window is laid out in, when
+        // none was kept from an earlier run.
+        private const int DefaultLogPanelHeight = 220;
+
         private readonly object logQueueLock = new object();
         // Fully qualified: this namespace has a Queue<T> of its own.
         private readonly System.Collections.Generic.Queue<UiLogEntry> pendingLogEntries =
@@ -53,12 +57,11 @@ namespace InventoryKamera
         private bool updatingLogFilters;
         private bool logWindowExpanded;
         private bool logPinned = true;
-        private int logOriginX;
         private int unseenLogLines, unseenLogErrors;
-        private int savedLogPanelHeight = 220;
+        private int savedLogPanelHeight = DefaultLogPanelHeight;
         private IDisposable logSubscription;
         private System.Windows.Forms.Timer logRefreshTimer;
-        private SplitContainer logSplit;
+        private LogSplitter logSplit;
         private CheckBox showLogsToggle;
         private CheckBox logInfoFilter;
         private CheckBox logWarningFilter;
@@ -70,10 +73,16 @@ namespace InventoryKamera
         private Button logCopyButton;
         private Button logClearButton;
         private Button logFolderButton;
+        private Button logExpandButton;
+        private Button logHideButton;
         private Panel logSurface;
         private LogView logText;
         private PillButton logNewLines;
         private ContextMenuStrip logContextMenu;
+        private ToolStripMenuItem logWrapItem;
+        // The reader's place while the panel is hidden, and whether they were following the newest line.
+        private LogAnchor logHiddenAnchor;
+        private bool logHiddenFollow = true;
 
         /// <summary>A retained entry and where its text starts in the view; -1 while a filter hides it.</summary>
         private sealed class ShownLogEntry
@@ -97,13 +106,13 @@ namespace InventoryKamera
             public int Top;
         }
 
-        private void InitializeLogPanel(SplitContainer split, CheckBox toggle)
+        private void InitializeLogPanel(LogSplitter split, CheckBox toggle)
         {
             logSplit = split;
             showLogsToggle = toggle;
             split.Panel2Collapsed = true;
-            split.FixedPanel = FixedPanel.Panel2;
             split.Panel2MinSize = Math.Max(120, split.Panel2MinSize);
+            savedLogPanelHeight = LayoutPixels(Properties.Settings.Default.LogPanelHeight);
 
             var panel = new Panel
             {
@@ -164,6 +173,8 @@ namespace InventoryKamera
             logFolderButton = CreateLogButton("Open log folder", OpenLogFolder);
             logClearButton = CreateLogButton("Clear", (sender, e) => ResetScanLogs());
             logCopyButton = CreateLogButton("Copy", CopyVisibleLogs);
+            logExpandButton = CreateLogButton("Expand", (sender, e) => ToggleLogExpanded());
+            logHideButton = CreateLogButton("Hide", (sender, e) => showLogsToggle.Checked = false);
             var actions = new FlowLayoutPanel
             {
                 AutoSize = true,
@@ -173,6 +184,9 @@ namespace InventoryKamera
                 Padding = Padding.Empty,
                 TabStop = false
             };
+            // The row fills from the right, so the first added stands last.
+            actions.Controls.Add(logHideButton);
+            actions.Controls.Add(logExpandButton);
             actions.Controls.Add(logFolderButton);
             actions.Controls.Add(logClearButton);
             actions.Controls.Add(logCopyButton);
@@ -245,8 +259,13 @@ namespace InventoryKamera
             logContextMenu.Items.Add("Copy", null, (sender, e) => CopyLogSelection());
             logContextMenu.Items.Add("Select all", null, (sender, e) => logText.SelectAll());
             logContextMenu.Items.Add(new ToolStripSeparator());
+            logWrapItem = new ToolStripMenuItem("Wrap long lines") { CheckOnClick = true };
+            logWrapItem.CheckedChanged += (sender, e) => SetLogWrap(logWrapItem.Checked);
+            logContextMenu.Items.Add(logWrapItem);
+            logContextMenu.Items.Add(new ToolStripSeparator());
             logContextMenu.Items.Add("Clear view", null, (sender, e) => ResetScanLogs());
             logText.ContextMenuStrip = logContextMenu;
+            logWrapItem.Checked = Properties.Settings.Default.LogWrapLines;
 
             panel.Controls.Add(frame);
             panel.Controls.Add(header);
@@ -262,11 +281,8 @@ namespace InventoryKamera
                 RefreshLogFollowState();
             };
             toggle.CheckedChanged += ShowLogsChanged;
-            split.SplitterMoved += (sender, e) =>
-            {
-                if (!split.Panel2Collapsed)
-                    savedLogPanelHeight = split.Panel2.Height;
-            };
+            // The divider keeps the height it gives the log, for the next time the panel opens.
+            split.SplitterMoved += (sender, e) => LogDividerMoved();
 
             // Subscription replay and live delivery share one ordered queue.
             // Logging threads never touch controls or post one message per line.
@@ -354,19 +370,11 @@ namespace InventoryKamera
                 pendingLogError = false;
             }
 
-            if (error)
-            {
-                // An error is always shown: it switches its filter on and opens a hidden panel.
-                updatingLogFilters = true;
-                logErrorFilter.Checked = true;
-                updatingLogFilters = false;
-                if (logSplit.Panel2Collapsed)
-                    showLogsToggle.Checked = true;
-            }
+            OpenLogPanelOnError(error);
 
             bool visible = !logSplit.Panel2Collapsed;
             LogAnchor anchor = null;
-            Point origin = Point.Empty;
+            Point viewport = Point.Empty;
             int selectionStart = 0;
             int selectionLength = 0;
             bool follow = false;
@@ -374,9 +382,9 @@ namespace InventoryKamera
             {
                 // Only a view resting on the last line follows it. A reader who scrolled
                 // up keeps their place and is told what arrived by the "new lines" cue.
-                follow = logAutoScroll.Checked && logText.IsPinnedToBottom;
+                follow = logAutoScroll.Checked && logText.IsAtEnd;
                 anchor = CaptureLogAnchor(logText.GetBookmark());
-                origin = logText.ScrollOrigin;
+                viewport = logText.Viewport;
                 selectionStart = logText.SelectionStart;
                 selectionLength = logText.SelectionLength;
                 logText.BeginUpdate();
@@ -396,22 +404,10 @@ namespace InventoryKamera
                     unseenLogLines += newLines;
                     unseenLogErrors += newErrors;
                     // Selecting, which every insertion does, brings the caret into view.
-                    // The reader's place is put back after it, last.
+                    // The reader's place is put back after it, last, and the caret with it.
                     SelectLogText(selectionStart, selectionLength);
-                    if (follow)
-                    {
-                        logText.ScrollToEnd();
-                        logText.RestoreHorizontal(origin.X);
-                        unseenLogLines = unseenLogErrors = 0;
-                    }
-                    else if (trimmed)
-                    {
-                        // Lines above left the view: find the same line again.
-                        RestoreLogAnchor(anchor);
-                        logText.RestoreHorizontal(origin.X);
-                    }
-                    else
-                        logText.ScrollOrigin = origin;
+                    RestoreLogScrollAfterBatch(follow, trimmed, anchor, viewport);
+                    logText.ParkCaret();
                 }
             }
             finally
@@ -424,6 +420,43 @@ namespace InventoryKamera
                 RefreshLogFollowState();
         }
 
+        // An error is always shown: it switches its filter on and opens a hidden panel, on the error itself.
+        private void OpenLogPanelOnError(bool error)
+        {
+            if (error)
+            {
+                updatingLogFilters = true;
+                logErrorFilter.Checked = true;
+                updatingLogFilters = false;
+                if (logSplit.Panel2Collapsed)
+                {
+                    logHiddenFollow = true;
+                    // From the start of its line, whatever column the reader had scrolled to.
+                    logText.ScrollToLineStarts();
+                    showLogsToggle.Checked = true;
+                }
+            }
+        }
+
+        // Where the view lands after a batch: a follower rides the end, a view
+        // that lost lines above is reanchored, and the rest keeps its scroll.
+        private void RestoreLogScrollAfterBatch(bool follow, bool trimmed, LogAnchor anchor, Point viewport)
+        {
+            if (follow)
+            {
+                logText.ScrollToEnd();
+                unseenLogLines = unseenLogErrors = 0;
+            }
+            else if (trimmed)
+            {
+                // Lines above left the view: find the same line again.
+                RestoreLogAnchor(anchor);
+            }
+            else
+                // The column is the reader's own, wherever a caret went meanwhile.
+                logText.Viewport = new Point(logText.ReaderColumn, viewport.Y);
+        }
+
         private void ClearLogEntries()
         {
             logEntries.Clear();
@@ -431,7 +464,7 @@ namespace InventoryKamera
             visibleLogLines = visibleLogWarnings = visibleLogErrors = 0;
             unseenLogLines = unseenLogErrors = 0;
             logTextLength = 0;
-            logText.Clear();
+            logText.ClearText();
         }
 
         // Appends one batch to the view with a single insertion. Entries hidden
@@ -473,8 +506,7 @@ namespace InventoryKamera
                 return;
 
             rtf.Append('}');
-            logText.Select(logTextLength, 0);
-            logText.SelectedRtf = rtf.ToString();
+            logText.InsertRtf(rtf.ToString(), logTextLength);
             logTextLength = offset;
         }
 
@@ -484,6 +516,23 @@ namespace InventoryKamera
         {
             int count = logEntries.Count;
             int characters = shownLogCharacters;
+            int firstKept = OldestKeptIndex(count, ref characters);
+            if (firstKept == 0)
+                return false;
+
+            int removed = FirstVisibleOffset(count, firstKept);
+            RemoveTrimmedLogText(removed, ref selectionStart, ref selectionLength);
+            RetireTrimmedLogEntries(firstKept);
+            logEntries.RemoveRange(0, firstKept);
+            shownLogCharacters = characters;
+            ShiftShownLogOffsets(removed);
+            return removed > 0;
+        }
+
+        // Walks the oldest entries to find where the block that leaves ends; at
+        // least one entry always stays.
+        private int OldestKeptIndex(int count, ref int characters)
+        {
             int firstKept = 0;
             while (firstKept < count - 1 &&
                    (count - firstKept > UiLogTarget.MaximumEntryCount - LogTrimChunk ||
@@ -492,10 +541,12 @@ namespace InventoryKamera
                 characters -= logEntries[firstKept].Entry.Text.Length;
                 firstKept++;
             }
-            if (firstKept == 0)
-                return false;
+            return firstKept;
+        }
 
-            // The first entry that stays and is visible tells how much text leaves the view.
+        // The first entry that stays and is visible tells how much text leaves the view.
+        private int FirstVisibleOffset(int count, int firstKept)
+        {
             int removed = logTextLength;
             for (int i = firstKept; i < count; i++)
             {
@@ -503,6 +554,11 @@ namespace InventoryKamera
                 removed = logEntries[i].Offset;
                 break;
             }
+            return removed;
+        }
+
+        private void RemoveTrimmedLogText(int removed, ref int selectionStart, ref int selectionLength)
+        {
             if (removed > 0)
             {
                 logText.RemoveFromStart(removed);
@@ -515,6 +571,11 @@ namespace InventoryKamera
                     selectionStart = 0;
                 }
             }
+        }
+
+        // The lines and errors the retired block carried leave the summary counts.
+        private void RetireTrimmedLogEntries(int firstKept)
+        {
             for (int i = 0; i < firstKept; i++)
             {
                 if (logEntries[i].Offset < 0) continue;
@@ -522,12 +583,14 @@ namespace InventoryKamera
                 if (logEntries[i].Entry.IsError) visibleLogErrors--;
                 else if (logEntries[i].Entry.Level.Ordinal >= LogLevel.Warn.Ordinal) visibleLogWarnings--;
             }
-            logEntries.RemoveRange(0, firstKept);
-            shownLogCharacters = characters;
+        }
+
+        // The entries that stay slide up by the text that left the view.
+        private void ShiftShownLogOffsets(int removed)
+        {
             foreach (var shown in logEntries)
                 if (shown.Offset >= 0)
                     shown.Offset -= removed;
-            return removed > 0;
         }
 
         // A filter changes which lines exist, so the text is rendered again.
@@ -536,12 +599,17 @@ namespace InventoryKamera
         {
             if (logPanelDisposed || logText == null || logText.IsDisposed || logSplit.Panel2Collapsed)
                 return;
+            RenderLogEntries(logAutoScroll.Checked && logText.IsAtEnd, CaptureLogAnchor(logText.GetBookmark()));
+        }
 
-            bool follow = logAutoScroll.Checked && logText.IsPinnedToBottom;
-            int originX = logText.ScrollOrigin.X;
+        // Where the view was is passed in: the caller asks before the view is touched.
+        private void RenderLogEntries(bool follow, LogAnchor anchor)
+        {
+            if (logPanelDisposed || logText == null || logText.IsDisposed || logSplit.Panel2Collapsed)
+                return;
+
             int selectionStart = logText.SelectionStart;
             int selectionLength = logText.SelectionLength;
-            LogAnchor anchor = CaptureLogAnchor(logText.GetBookmark());
             logText.BeginUpdate();
             try
             {
@@ -568,22 +636,21 @@ namespace InventoryKamera
                     else if (shown.Entry.Level.Ordinal >= LogLevel.Warn.Ordinal) visibleLogWarnings++;
                 }
                 rtf.Append('}');
-                logText.Rtf = rtf.ToString();
+                logText.SetRtf(rtf.ToString());
                 logTextLength = offset;
 
                 SelectLogText(selectionStart, selectionLength);
                 if (follow)
                 {
                     logText.ScrollToEnd();
-                    logText.RestoreHorizontal(originX);
                     unseenLogLines = unseenLogErrors = 0;
                 }
                 else
                 {
                     // The lines above thinned out: find the same line again.
                     RestoreLogAnchor(anchor);
-                    logText.RestoreHorizontal(originX);
                 }
+                logText.ParkCaret();
             }
             finally
             {
@@ -596,7 +663,7 @@ namespace InventoryKamera
         {
             if (length <= 0 || logTextLength == 0) return;
             start = Math.Max(0, Math.Min(start, logTextLength));
-            logText.Select(start, Math.Max(0, Math.Min(length, logTextLength - start)));
+            logText.SelectRange(start, Math.Max(0, Math.Min(length, logTextLength - start)));
         }
 
         private LogAnchor CaptureLogAnchor(LogBookmark bookmark)
@@ -620,15 +687,26 @@ namespace InventoryKamera
         private void RestoreLogAnchor(LogAnchor anchor)
         {
             if (anchor == null) return;
+            logText.RestoreBookmark(new LogBookmark(anchor.Top, 0), LogAnchorCharacter(anchor));
+        }
+
+        // The character the anchored line starts at now, or that of the next line shown.
+        private int LogAnchorCharacter(LogAnchor anchor)
+        {
+            if (anchor == null || logTextLength == 0) return 0;
             int i = 0;
             while (i < logEntries.Count && logEntries[i].Entry.Sequence < anchor.Sequence) i++;
             // An anchor that was filtered out or trimmed hands its place to the next line shown.
             while (i < logEntries.Count && logEntries[i].Offset < 0) i++;
-            int character = i < logEntries.Count
-                ? logEntries[i].Offset + LogLineStart(logEntries[i].Entry,
-                    logEntries[i].Entry.Sequence == anchor.Sequence ? anchor.Line : 0)
-                : logTextLength - 1;
-            logText.RestoreBookmark(new LogBookmark(anchor.Top, 0), character);
+            int character;
+            if (i < logEntries.Count)
+            {
+                int line = logEntries[i].Entry.Sequence == anchor.Sequence ? anchor.Line : 0;
+                character = logEntries[i].Offset + LogLineStart(logEntries[i].Entry, line);
+            }
+            else
+                character = logTextLength - 1;
+            return character;
         }
 
         // Both count in the shown line, whose continuation lines carry the indent.
@@ -691,9 +769,7 @@ namespace InventoryKamera
         {
             if (logPanelDisposed || logText == null || logText.IsDisposed || logSplit.Panel2Collapsed)
                 return;
-            logPinned = logText.IsPinnedToBottom;
-            // The column of record: the view has no width while the panel is hidden.
-            logOriginX = logText.ScrollOrigin.X;
+            logPinned = logText.IsAtEnd;
             if (logPinned)
                 unseenLogLines = unseenLogErrors = 0;
             UpdateLogNewLines();
@@ -704,40 +780,112 @@ namespace InventoryKamera
         {
             if (logPanelDisposed || logText == null || logText.IsDisposed || logSplit.Panel2Collapsed)
                 return;
-            if (logAutoScroll.Checked && logPinned)
-                logText.ScrollToEnd();
-            RefreshLogFollowState();
+            if (!logAutoScroll.Checked || !logPinned)
+            {
+                RefreshLogFollowState();
+                return;
+            }
+            // The view has its new size now, but RichEdit has not laid the lines out
+            // for it yet: the end is found a moment later, when the first line of
+            // the new layout is in its place.
+            logText.ScrollToEndLater();
         }
 
         private void ShowLogsChanged(object sender, EventArgs e)
         {
             if (showLogsToggle.Checked)
             {
+                // The window grows once, so the log gets its room without taking any from
+                // the scanner. A window already as large as the screen gives the log its share.
                 if (!logWindowExpanded && WindowState == FormWindowState.Normal)
                 {
                     var workArea = Screen.FromControl(this).WorkingArea;
                     Height += Math.Max(0, Math.Min(LayoutPixels(210), workArea.Bottom - Bottom));
                     logWindowExpanded = true;
                 }
-                int requestedHeight = savedLogPanelHeight;
+                // The divider reports the height it finds as the panel opens, which would
+                // be kept instead of the one that was: the wanted one is taken first.
+                int wantedHeight = savedLogPanelHeight;
+                // RichEdit brings the caret into view when the view is shown again, so the
+                // caret is put on the line the reader will want: the end for a follower,
+                // the line they were reading otherwise.
+                logText.PlaceCaret(logHiddenFollow ? Math.Max(0, logTextLength - 1) : LogAnchorCharacter(logHiddenAnchor));
                 logSplit.Panel2Collapsed = false;
-                int available = logSplit.Height - logSplit.SplitterWidth - logSplit.Panel1MinSize;
-                int panelHeight = Math.Min(Math.Max(logSplit.Panel2MinSize, requestedHeight), available);
-                if (panelHeight >= logSplit.Panel2MinSize)
-                    logSplit.SplitterDistance = logSplit.Height - logSplit.SplitterWidth - panelHeight;
-                // While hidden the view has no width, so its scroll origin means
-                // nothing: the column is the one the reader last had.
-                if (logAutoScroll.Checked)
-                    logText.ScrollToEnd();
-                logText.RestoreHorizontal(logOriginX);
-                RefreshLogFollowState();
+                logSplit.SetPanel2Height(wantedHeight);
+                SettleLogPlace();
             }
             else
             {
                 if (!logSplit.Panel2Collapsed)
-                    savedLogPanelHeight = logSplit.Panel2.Height;
+                {
+                    RememberLogPanelHeight();
+                    logHiddenFollow = logPinned;
+                    logHiddenAnchor = CaptureLogAnchor(logText.GetBookmark());
+                }
                 logSplit.Panel2Collapsed = true;
             }
+        }
+
+        // The place the reader had while the panel was hidden: the newest line for a follower, their own line otherwise.
+        private void SettleLogPlace()
+        {
+            if (logPanelDisposed || logText == null || logText.IsDisposed || logSplit.Panel2Collapsed)
+                return;
+            if (logHiddenFollow)
+            {
+                if (logAutoScroll.Checked)
+                {
+                    logText.ScrollToEnd();
+                    // RichEdit lays the lines out for the size the panel took a moment
+                    // after it is shown: the end is found again then.
+                    logText.ScrollToEndLater();
+                }
+            }
+            else
+                RestoreLogAnchor(logHiddenAnchor);
+            // The caret goes with the view, so a later look at it changes nothing.
+            logText.ParkCaret();
+            RefreshLogFollowState();
+        }
+
+        private void LogDividerMoved()
+        {
+            if (logPanelDisposed) return;
+            RememberLogPanelHeight();
+            UpdateLogExpandButton();
+        }
+
+        // The height the divider gave the log is kept for the next time the panel opens.
+        private void RememberLogPanelHeight()
+        {
+            if (logSplit.Panel2Collapsed) return;
+            savedLogPanelHeight = logSplit.Panel2.Height;
+            Properties.Settings.Default.LogPanelHeight = (int)Math.Round(savedLogPanelHeight / layoutScale);
+        }
+
+        private void ToggleLogExpanded()
+        {
+            if (logPanelDisposed || logSplit.Panel2Collapsed) return;
+            logSplit.ToggleExpanded();
+        }
+
+        private void UpdateLogExpandButton()
+        {
+            if (logExpandButton == null) return;
+            bool expanded = logSplit.IsExpanded;
+            logExpandButton.Text = expanded ? "Restore" : "Expand";
+            if (tips != null) tips.SetToolTip(logExpandButton, expanded ? LogRestoreTip : LogExpandTip);
+        }
+
+        private void SetLogWrap(bool wrap)
+        {
+            Properties.Settings.Default.LogWrapLines = wrap;
+            if (logText == null || logText.IsDisposed || logText.WordWrap == wrap) return;
+            // The view is made anew for the other wrap, and shows the top of the text: where it was is asked first.
+            bool follow = logAutoScroll.Checked && logText.IsAtEnd;
+            LogAnchor anchor = CaptureLogAnchor(logText.GetBookmark());
+            logText.WordWrap = wrap;
+            RenderLogEntries(follow, anchor);
         }
 
         private void LogFilterChanged(object sender, EventArgs e)
@@ -761,8 +909,10 @@ namespace InventoryKamera
         {
             bool show = unseenLogLines > 0 && !logPinned;
             if (logNewLines.Visible == show && !show) return;
-            logNewLines.Text = "↓ " + unseenLogLines + (unseenLogLines == 1 ? " new line" : " new lines") +
-                (unseenLogErrors > 0 ? "  ·  " + unseenLogErrors + (unseenLogErrors == 1 ? " error" : " errors") : "");
+            string text = "↓ " + unseenLogLines + (unseenLogLines == 1 ? " new line" : " new lines");
+            if (unseenLogErrors > 0)
+                text += "  ·  " + unseenLogErrors + (unseenLogErrors == 1 ? " error" : " errors");
+            logNewLines.Text = text;
             logNewLines.BackColor = unseenLogErrors > 0 ? Color.FromArgb(176, 34, 34) : Color.FromArgb(52, 64, 84);
             logNewLines.Visible = show;
             PlaceLogNewLines();
@@ -803,7 +953,7 @@ namespace InventoryKamera
             CopyLogText(selected.Length > 0 ? selected : logText.Text);
         }
 
-        private void CopyLogText(string text)
+        private static void CopyLogText(string text)
         {
             if (string.IsNullOrEmpty(text))
                 return;
@@ -831,6 +981,7 @@ namespace InventoryKamera
 
         private void DisposeLogPanel()
         {
+            if (logSplit != null) RememberLogPanelHeight();
             lock (logQueueLock)
             {
                 logPanelDisposed = true;

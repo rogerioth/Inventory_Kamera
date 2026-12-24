@@ -99,7 +99,6 @@ namespace InventoryKamera.ui
         private static readonly Brush SectionBrush = new SolidBrush(SectionColor);
         private static readonly Brush SectionLineBrush = new SolidBrush(SectionLineColor);
         private static readonly Brush HitBrush = new SolidBrush(HitBackColor);
-        private static readonly Brush ShapeBrush = new SolidBrush(ShapeColor);
         private static readonly Pen GuidePen = new Pen(GuideColor) { DashStyle = DashStyle.Dot };
 
         private const TextFormatFlags MeasureFlags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
@@ -234,13 +233,20 @@ namespace InventoryKamera.ui
             labelOrigin = (Nodes.Count > 0 ? Nodes[0].Bounds.Left : Indent) + ScrolledRight();
         }
 
+        // The tip of a line: its name and its facts. A group has none.
+        private static string TipOf(ResultNode node)
+        {
+            if (node.IsGroup) return null;
+            return node.Name + (node.Meta.Length == 0 ? string.Empty : "   " + node.Meta);
+        }
+
         private TreeNode Build(ResultView view, Depth depth, int level)
         {
             var node = view.Node;
             var line = new TreeNode(node.Name)
             {
                 Tag = view,
-                ToolTipText = node.IsGroup ? null : node.Name + (node.Meta.Length == 0 ? string.Empty : "   " + node.Meta)
+                ToolTipText = TipOf(node)
             };
             if (view.Children.Count == 0) return line;
             bool filled = depth == Depth.All || (depth == Depth.Normal && (level == 0 || view.IsExpandedByDefault));
@@ -465,111 +471,172 @@ namespace InventoryKamera.ui
 
         private void Draw(Graphics g, ResultView view, TreeNode line, Rectangle bounds, TreeNodeStates state)
         {
-            var node = view.Node;
-            int width = ClientSize.Width;
             // The rectangle that comes with the event is the whole line, from the left edge.
             // Where the text begins is worked out from the line's level: asking the line
             // itself, in the middle of a repaint, can stall the control.
-            int top = bounds.Top;
-            var row = new Rectangle(0, top, width, ItemHeight);
-            g.SetClip(row, CombineMode.Intersect);
+            var geometry = new Geometry(new Rectangle(0, bounds.Top, ClientSize.Width, ItemHeight), labelOrigin + Indent * line.Level - ScrolledRight());
+            g.SetClip(geometry.Row, CombineMode.Intersect);
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             bool selected = (state & TreeNodeStates.Selected) != 0;
-            bool active = selected && Focused;
-            bool heading = node.IsGroup && line.Parent == null;
-            bool locked = node.Meta.EndsWith(LockedText, StringComparison.Ordinal);
-            Color text = TextColor, muted = node.Flagged ? FlagColor : MutedColor;
+            var node = view.Node;
+            PaintGround(g, geometry, line, selected, IsHeading(node, line));
+            PaintMark(g, geometry, line, selected);
+
+            var facts = new Facts(g, node, Font);
+            PaintName(g, geometry, view, line, facts, selected);
+            PaintShape(g, geometry, node, line);
+            PaintFacts(g, geometry, node, line, facts, selected);
+        }
+
+        // Where a line is drawn: its row across the list, where its shape begins, the line's
+        // middle, and the edge its facts end at.
+        private struct Geometry
+        {
+            public readonly Rectangle Row;
+            public readonly int Left, Middle, Right;
+
+            public Geometry(Rectangle row, int left)
+            {
+                Row = row;
+                Left = left;
+                Middle = row.Top + row.Height / 2;
+                // The facts keep to the right edge, so the name gives way when the window is narrow.
+                Right = row.Width - UiScale.Px(12);
+            }
+
+            /// <summary>Where the name begins, after the shape.</summary>
+            public int NameLeft => Left + UiScale.Px(15) + UiScale.Px(7);
+        }
+
+        // The facts of a line, kept to its right edge: the stars of its rarity, its words, and the
+        // lock of a locked item. Measured apart, as they are drawn apart: a measurement that took
+        // the stars for letters leaves the text after them the wrong room.
+        private struct Facts
+        {
+            public readonly int Stars, StarHeight, StarWidth, TextWidth, LockWidth, Gap, Width;
+            public readonly string Text;
+
+            public Facts(Graphics g, ResultNode node, Font font)
+            {
+                bool locked = node.Meta.EndsWith(LockedText, StringComparison.Ordinal);
+                Stars = ScanSnapshot.StarCount(node.Meta);
+                // The stars are shapes, and the mark that parted them from the rest is drawn as a gap.
+                string words = node.Meta.Substring(Stars);
+                if (Stars > 0 && words.StartsWith(" · ", StringComparison.Ordinal)) words = words.Substring(3);
+                // A locked item says so with a lock rather than with the word.
+                Text = locked ? words.Substring(0, words.Length - LockedText.Length) : words;
+                StarHeight = UiScale.Px(11);
+                StarWidth = Stars == 0 ? 0 : (int)Math.Ceiling(Glyph.StarsWidth(Stars, StarHeight));
+                TextWidth = Text.Length == 0 ? 0 : Measure(g, Text, font);
+                LockWidth = locked ? UiScale.Px(11) : 0;
+                Gap = UiScale.Px(7);
+                Width = StarWidth + TextWidth + LockWidth + (Stars > 0 && TextWidth + LockWidth > 0 || LockWidth > 0 && TextWidth > 0 ? Gap : 0);
+            }
+        }
+
+        // A group at the top of the list.
+        private static bool IsHeading(ResultNode node, TreeNode line)
+        {
+            return node.IsGroup && line.Parent == null;
+        }
+
+        // A heading is in bold.
+        private Font FontOf(ResultNode node, TreeNode line)
+        {
+            return IsHeading(node, line) ? headingFont : Font;
+        }
+
+        // The colour of the facts: muted, and still less on a selected line, unless they are a problem.
+        private static Color MutedOf(ResultNode node, bool selected)
+        {
+            if (selected) return node.Flagged ? FlagColor : Color.FromArgb(84, 96, 114);
+            return node.Flagged ? FlagColor : MutedColor;
+        }
+
+        // What lies under a line: its selection, the pointer resting on it, or the band of a heading.
+        private void PaintGround(Graphics g, Geometry geometry, TreeNode line, bool selected, bool heading)
+        {
             if (selected)
             {
-                g.FillRectangle(active ? SelectionBrush : InactiveSelectionBrush, row);
-                if (active) g.FillRectangle(SelectionBarBrush, 0, top, UiScale.Px(3), ItemHeight);
-                muted = node.Flagged ? FlagColor : Color.FromArgb(84, 96, 114);
+                g.FillRectangle(Focused ? SelectionBrush : InactiveSelectionBrush, geometry.Row);
+                if (Focused) g.FillRectangle(SelectionBarBrush, 0, geometry.Row.Top, UiScale.Px(3), ItemHeight);
             }
             else if (line == hoverNode)
             {
-                g.FillRectangle(HoverBrush, row);
+                g.FillRectangle(HoverBrush, geometry.Row);
             }
             else if (heading)
             {
-                g.FillRectangle(SectionBrush, row);
-                g.FillRectangle(SectionLineBrush, 0, row.Bottom - 1, width, 1);
+                g.FillRectangle(SectionBrush, geometry.Row);
+                g.FillRectangle(SectionLineBrush, 0, geometry.Row.Bottom - 1, geometry.Row.Width, 1);
             }
+        }
 
-            int left = labelOrigin + Indent * line.Level - ScrolledRight();
-            int middle = top + ItemHeight / 2;
+        // The guides from the lines above, and the mark that folds a line or unfolds it.
+        private void PaintMark(Graphics g, Geometry geometry, TreeNode line, bool selected)
+        {
             // The guides are single pixels: drawn sharp, they stay a hairline rather than fading
             // into two half-covered rows of pixels.
             g.SmoothingMode = SmoothingMode.None;
-            if (!selected) DrawGuides(g, line, left, top, row.Bottom, middle);
+            if (!selected) DrawGuides(g, line, geometry.Left, geometry.Row.Top, geometry.Row.Bottom, geometry.Middle);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            if (line.Nodes.Count > 0) DrawMark(g, left - Indent / 2, middle, line.IsExpanded, selected && active ? Color.FromArgb(15, 108, 189) : MarkColor);
+            bool active = selected && Focused;
+            if (line.Nodes.Count > 0) DrawMark(g, geometry.Left - Indent / 2, geometry.Middle, line.IsExpanded, active ? SelectionBarColor : MarkColor);
+        }
 
-            // The facts keep to the right edge, so the name gives way when the window is narrow.
-            int right = width - UiScale.Px(12);
-            int stars = ScanSnapshot.StarCount(node.Meta);
-            string facts = node.Meta.Substring(stars);
-            // The stars are shapes, and the mark that parted them from the rest is drawn as a gap.
-            if (stars > 0 && facts.StartsWith(" · ", StringComparison.Ordinal)) facts = facts.Substring(3);
-            if (locked) facts = facts.Substring(0, facts.Length - LockedText.Length);
-            // Measured apart, as they are drawn apart: a measurement that took the stars for
-            // letters leaves the text after them the wrong room.
-            int starHeight = UiScale.Px(11);
-            int starWidth = stars == 0 ? 0 : (int)Math.Ceiling(Glyph.StarsWidth(stars, starHeight));
-            int factWidth = facts.Length == 0 ? 0 : Measure(g, facts, Font);
-            int lockWidth = locked ? UiScale.Px(11) : 0;
-            int gap = UiScale.Px(7);
-            int factsWidth = starWidth + factWidth + lockWidth +
-                (stars > 0 && factWidth + lockWidth > 0 || lockWidth > 0 && factWidth > 0 ? gap : 0);
-
-            int shapeSize = UiScale.Px(15);
-            int textLeft = left + shapeSize + UiScale.Px(7);
-            IconKind shape = IconFor(node, line.IsExpanded);
-            Font font = heading ? headingFont : Font;
-            int room = right - textLeft - (factsWidth == 0 ? 0 : factsWidth + UiScale.Px(16));
+        // The name of the line. Too narrow for the whole name: the facts stay and the name is cut
+        // short. The found term is underlaid in yellow when the whole name fits.
+        private void PaintName(Graphics g, Geometry geometry, ResultView view, TreeNode line, Facts facts, bool selected)
+        {
+            var node = view.Node;
+            Font font = FontOf(node, line);
+            int room = geometry.Right - geometry.NameLeft - (facts.Width == 0 ? 0 : facts.Width + UiScale.Px(16));
             if (room < UiScale.Px(24)) room = UiScale.Px(24);
 
-            // Too narrow for the whole name: the facts stay and the name is cut short.
-            // The found term is underlaid in yellow when the whole name fits.
             int at = view.Hit == null || selected ? -1 : node.Name.IndexOf(view.Hit, StringComparison.OrdinalIgnoreCase);
             if (at < 0 || Measure(g, node.Name, font) > room)
             {
-                TextRenderer.DrawText(g, node.Name, font, new Rectangle(textLeft, top, room, ItemHeight),
-                    heading && !selected ? TextColor : text, DrawFlags | TextFormatFlags.EndEllipsis);
+                Draw(g, node.Name, font, new Rectangle(geometry.NameLeft, geometry.Row.Top, room, ItemHeight), TextColor, TextFormatFlags.EndEllipsis);
+                return;
             }
-            else
-            {
-                string before = node.Name.Substring(0, at);
-                string hit = node.Name.Substring(at, view.Hit.Length);
-                int first = Measure(g, before, font);
-                int second = Measure(g, before + hit, font);
-                // A little slack on the right of each part, so no letter of a part is clipped.
-                int slack = UiScale.Px(4);
-                Draw(g, before, font, new Rectangle(textLeft, top, first + slack, ItemHeight), text);
-                g.FillRectangle(HitBrush, textLeft + first - UiScale.Px(1), middle - UiScale.Px(9), second - first + UiScale.Px(2), UiScale.Px(18));
-                Draw(g, hit, font, new Rectangle(textLeft + first, top, second - first + slack, ItemHeight), HitTextColor);
-                Draw(g, node.Name.Substring(at + view.Hit.Length), font,
-                    new Rectangle(textLeft + second, top, Math.Max(0, room - second), ItemHeight), text);
-            }
+            string before = node.Name.Substring(0, at);
+            string hit = node.Name.Substring(at, view.Hit.Length);
+            int first = Measure(g, before, font);
+            int second = Measure(g, before + hit, font);
+            // A little slack on the right of each part, so no letter of a part is clipped.
+            int slack = UiScale.Px(4);
+            Draw(g, before, font, new Rectangle(geometry.NameLeft, geometry.Row.Top, first + slack, ItemHeight), TextColor);
+            g.FillRectangle(HitBrush, geometry.NameLeft + first - UiScale.Px(1), geometry.Middle - UiScale.Px(9), second - first + UiScale.Px(2), UiScale.Px(18));
+            Draw(g, hit, font, new Rectangle(geometry.NameLeft + first, geometry.Row.Top, second - first + slack, ItemHeight), HitTextColor);
+            Draw(g, node.Name.Substring(at + view.Hit.Length), font,
+                new Rectangle(geometry.NameLeft + second, geometry.Row.Top, Math.Max(0, room - second), ItemHeight), TextColor);
+        }
 
+        private static void PaintShape(Graphics g, Geometry geometry, ResultNode node, TreeNode line)
+        {
+            int shapeSize = UiScale.Px(15);
+            IconKind shape = IconFor(node, line.IsExpanded);
             // Drawn last, over the name if the two meet.
-            Glyph.Draw(g, shape, new Rectangle(left, middle - shapeSize / 2 - UiScale.Px(1), shapeSize, shapeSize), ColorOf(shape));
-            if (factsWidth > 0)
+            Glyph.Draw(g, shape, new Rectangle(geometry.Left, geometry.Middle - shapeSize / 2 - UiScale.Px(1), shapeSize, shapeSize), ColorOf(shape));
+        }
+
+        private void PaintFacts(Graphics g, Geometry geometry, ResultNode node, TreeNode line, Facts facts, bool selected)
+        {
+            if (facts.Width == 0) return;
+            int x = geometry.Right - facts.Width;
+            if (facts.Stars > 0)
             {
-                int x = right - factsWidth;
-                if (stars > 0)
-                {
-                    Glyph.DrawStars(g, stars, x, middle, starHeight, RarityColor(node.Rarity));
-                    x += starWidth + (factWidth + lockWidth > 0 ? gap : 0);
-                }
-                if (factWidth > 0)
-                {
-                    Draw(g, facts, font, new Rectangle(x, top, factWidth + UiScale.Px(4), ItemHeight), muted);
-                    x += factWidth + (lockWidth > 0 ? gap : 0);
-                }
-                // A locked item says so with a lock rather than with the word.
-                if (lockWidth > 0) Glyph.Draw(g, IconKind.Lock, new Rectangle(x, middle - UiScale.Px(5), lockWidth, UiScale.Px(11)), muted);
+                Glyph.DrawStars(g, facts.Stars, x, geometry.Middle, facts.StarHeight, RarityColor(node.Rarity));
+                x += facts.StarWidth + (facts.TextWidth + facts.LockWidth > 0 ? facts.Gap : 0);
             }
+            if (facts.TextWidth > 0)
+            {
+                Draw(g, facts.Text, FontOf(node, line), new Rectangle(x, geometry.Row.Top, facts.TextWidth + UiScale.Px(4), ItemHeight), MutedOf(node, selected));
+                x += facts.TextWidth + (facts.LockWidth > 0 ? facts.Gap : 0);
+            }
+            // A locked item says so with a lock rather than with the word.
+            if (facts.LockWidth > 0) Glyph.Draw(g, IconKind.Lock, new Rectangle(x, geometry.Middle - UiScale.Px(5), facts.LockWidth, UiScale.Px(11)), MutedOf(node, selected));
         }
 
         // The colour each shape is drawn in: the element's own, a colour for a kind of item,
@@ -637,9 +704,9 @@ namespace InventoryKamera.ui
             return TextRenderer.MeasureText(g, text, font, new Size(int.MaxValue, int.MaxValue), MeasureFlags).Width;
         }
 
-        private static void Draw(Graphics g, string text, Font font, Rectangle bounds, Color color)
+        private static void Draw(Graphics g, string text, Font font, Rectangle bounds, Color color, TextFormatFlags more = 0)
         {
-            TextRenderer.DrawText(g, text, font, bounds, color, DrawFlags);
+            TextRenderer.DrawText(g, text, font, bounds, color, DrawFlags | more);
         }
 
         private static IconKind ElementShape(string element)
@@ -771,9 +838,9 @@ namespace InventoryKamera.ui
             }
         }
 
-        protected override void OnResize(EventArgs e)
+        protected override void OnResize(EventArgs eventargs)
         {
-            base.OnResize(e);
+            base.OnResize(eventargs);
             // Also reached while the box is still being made.
             if (box == null || clear == null) return;
             // A single-line text box keeps the height of its font, so it is centered by hand.

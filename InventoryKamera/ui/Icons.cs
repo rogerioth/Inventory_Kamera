@@ -172,123 +172,20 @@ namespace InventoryKamera.ui
         {
             var path = new GraphicsPath(FillMode.Winding);
             var reader = new Reader(text);
-            // Where the pen is, where the figure it is drawing began, and the last guide point
-            // that a smooth curve reflects.
-            float x = 0, y = 0, startX = 0, startY = 0, guideX = 0, guideY = 0;
-            char previous = ' ';
+            var pen = new Pen(path);
             while (reader.StartsCommand())
             {
                 char letter = reader.Letter();
                 bool relative = char.IsLower(letter);
                 char kind = char.ToUpperInvariant(letter);
-                bool first = true;
+                char step = kind;
                 while (true)
                 {
-                    // After a move, every further pair is a line to.
-                    char step = kind == 'M' && !first ? 'L' : kind;
-                    float px, py, qx, qy, endX, endY;
-                    switch (step)
-                    {
-                        case 'M':
-                            reader.Point(out px, out py);
-                            x = startX = relative ? x + px : px;
-                            y = startY = relative ? y + py : py;
-                            path.StartFigure();
-                            break;
-                        case 'L':
-                            reader.Point(out px, out py);
-                            qx = relative ? x + px : px;
-                            qy = relative ? y + py : py;
-                            path.AddLine(x, y, qx, qy);
-                            x = qx;
-                            y = qy;
-                            break;
-                        case 'H':
-                            px = reader.Number();
-                            qx = relative ? x + px : px;
-                            path.AddLine(x, y, qx, y);
-                            x = qx;
-                            break;
-                        case 'V':
-                            py = reader.Number();
-                            qy = relative ? y + py : py;
-                            path.AddLine(x, y, x, qy);
-                            y = qy;
-                            break;
-                        case 'C':
-                            reader.Point(out px, out py);
-                            reader.Point(out qx, out qy);
-                            reader.Point(out endX, out endY);
-                            endX = relative ? x + endX : endX;
-                            endY = relative ? y + endY : endY;
-                            qx = relative ? x + qx : qx;
-                            qy = relative ? y + qy : qy;
-                            path.AddBezier(x, y, relative ? x + px : px, relative ? y + py : py, qx, qy, endX, endY);
-                            guideX = qx;
-                            guideY = qy;
-                            x = endX;
-                            y = endY;
-                            break;
-                        case 'S':
-                            // The first guide is the last one, mirrored.
-                            reader.Point(out qx, out qy);
-                            reader.Point(out endX, out endY);
-                            endX = relative ? x + endX : endX;
-                            endY = relative ? y + endY : endY;
-                            bool smooth = previous == 'C' || previous == 'S';
-                            px = smooth ? 2 * x - guideX : x;
-                            py = smooth ? 2 * y - guideY : y;
-                            qx = relative ? x + qx : qx;
-                            qy = relative ? y + qy : qy;
-                            path.AddBezier(x, y, px, py, qx, qy, endX, endY);
-                            guideX = qx;
-                            guideY = qy;
-                            x = endX;
-                            y = endY;
-                            break;
-                        case 'Q':
-                        case 'T':
-                            if (step == 'Q') reader.Point(out px, out py);
-                            else
-                            {
-                                // The guide is the last one, mirrored.
-                                bool bent = previous == 'Q' || previous == 'T';
-                                px = bent ? 2 * x - guideX : x;
-                                py = bent ? 2 * y - guideY : y;
-                            }
-                            reader.Point(out endX, out endY);
-                            endX = relative ? x + endX : endX;
-                            endY = relative ? y + endY : endY;
-                            qx = relative ? x + px : px;
-                            qy = relative ? y + py : py;
-                            // A bend with one guide is drawn as a curve with two, a third of the way in.
-                            path.AddBezier(x, y, x + (qx - x) * 2 / 3, y + (qy - y) * 2 / 3, endX + (qx - endX) * 2 / 3, endY + (qy - endY) * 2 / 3, endX, endY);
-                            guideX = qx;
-                            guideY = qy;
-                            x = endX;
-                            y = endY;
-                            break;
-                        case 'A':
-                            float radiusX = reader.Number(), radiusY = reader.Number(), turn = reader.Number();
-                            bool large = reader.Flag(), clockwise = reader.Flag();
-                            reader.Point(out endX, out endY);
-                            endX = relative ? x + endX : endX;
-                            endY = relative ? y + endY : endY;
-                            Arc(path, x, y, radiusX, radiusY, turn, large, clockwise, endX, endY);
-                            x = endX;
-                            y = endY;
-                            break;
-                        default:
-                            // Z: the figure is closed, and the one after it starts where it began.
-                            path.CloseFigure();
-                            x = startX;
-                            y = startY;
-                            break;
-                    }
-                    previous = step;
-                    first = false;
+                    pen.Draw(step, relative, ref reader);
                     // A number repeats the command; a letter is the next one.
                     if (kind == 'Z' || !reader.StartsNumber()) break;
+                    // After a move, every further pair is a line to.
+                    step = kind == 'M' ? 'L' : kind;
                 }
             }
             // Font Awesome draws the winding way, where a shape inside another is a hole.
@@ -296,76 +193,227 @@ namespace InventoryKamera.ui
             return path;
         }
 
-        // A piece of an ellipse, drawn as curves of a quarter turn at the most. It is worked out
-        // from where it begins and ends the way the SVG specification does.
-        private static void Arc(GraphicsPath path, float fromX, float fromY, float radiusX, float radiusY, float turn, bool large, bool clockwise,
-            float toX, float toY)
+        // The pen as it reads: where it rests, where the figure it is drawing began, and the
+        // last guide that a smooth curve reflects. It puts on the path what it reads.
+        private sealed class Pen
         {
-            if (Math.Abs(fromX - toX) < SamePoint && Math.Abs(fromY - toY) < SamePoint) return;
-            radiusX = Math.Abs(radiusX);
-            radiusY = Math.Abs(radiusY);
-            // A radius of nothing is a straight line.
-            if (radiusX == 0 || radiusY == 0)
-            {
-                path.AddLine(fromX, fromY, toX, toY);
-                return;
-            }
-            double angle = turn * Math.PI / 180;
-            double cos = Math.Cos(angle), sin = Math.Sin(angle);
-            // Half the way there, turned to the ellipse's own axes.
-            double halfX = (fromX - toX) / 2, halfY = (fromY - toY) / 2;
-            double ownX = cos * halfX + sin * halfY, ownY = -sin * halfX + cos * halfY;
-            double squaredX = radiusX * radiusX, squaredY = radiusY * radiusY;
-            double spread = ownX * ownX / squaredX + ownY * ownY / squaredY;
-            // Too far for the radii: they grow until they reach.
-            if (spread > 1)
-            {
-                double grow = Math.Sqrt(spread);
-                radiusX *= (float)grow;
-                radiusY *= (float)grow;
-                squaredX = radiusX * radiusX;
-                squaredY = radiusY * radiusY;
-            }
-            double numerator = squaredX * squaredY - squaredX * ownY * ownY - squaredY * ownX * ownX;
-            double denominator = squaredX * ownY * ownY + squaredY * ownX * ownX;
-            double centerFactor = numerator <= 0 || denominator == 0 ? 0 : Math.Sqrt(numerator / denominator);
-            // The two centers there could be are told apart by the flags.
-            if (large == clockwise) centerFactor = -centerFactor;
-            double centerOwnX = centerFactor * radiusX * ownY / radiusY;
-            double centerOwnY = -centerFactor * radiusY * ownX / radiusX;
-            double centerX = cos * centerOwnX - sin * centerOwnY + (fromX + toX) / 2;
-            double centerY = sin * centerOwnX + cos * centerOwnY + (fromY + toY) / 2;
-            double start = Math.Atan2((ownY - centerOwnY) / radiusY, (ownX - centerOwnX) / radiusX);
-            double end = Math.Atan2((-ownY - centerOwnY) / radiusY, (-ownX - centerOwnX) / radiusX);
-            double sweep = end - start;
-            if (!clockwise && sweep > 0) sweep -= 2 * Math.PI;
-            else if (clockwise && sweep < 0) sweep += 2 * Math.PI;
-            int pieces = Math.Max(1, (int)Math.Ceiling(Math.Abs(sweep) / (Math.PI / 2) - 1e-9));
-            double piece = sweep / pieces;
-            // How far a curve's guides leave the ends, for a piece of this turn.
-            double handle = 4.0 / 3.0 * Math.Tan(piece / 4);
-            for (int i = 0; i < pieces; i++)
-            {
-                double at = start + i * piece, until = at + piece;
-                double firstX = centerX + radiusX * Math.Cos(at), firstY = centerY + radiusY * Math.Sin(at);
-                double lastX = centerX + radiusX * Math.Cos(until), lastY = centerY + radiusY * Math.Sin(until);
-                // The guides run along the ellipse at each end.
-                double leadX = firstX - radiusX * Math.Sin(at) * handle, leadY = firstY + radiusY * Math.Cos(at) * handle;
-                double lateX = lastX + radiusX * Math.Sin(until) * handle, lateY = lastY - radiusY * Math.Cos(until) * handle;
-                // Turned back from the ellipse's own axes.
-                Turn(ref leadX, ref leadY, centerX, centerY, cos, sin);
-                Turn(ref lateX, ref lateY, centerX, centerY, cos, sin);
-                Turn(ref firstX, ref firstY, centerX, centerY, cos, sin);
-                Turn(ref lastX, ref lastY, centerX, centerY, cos, sin);
-                path.AddBezier((float)firstX, (float)firstY, (float)leadX, (float)leadY, (float)lateX, (float)lateY, (float)lastX, (float)lastY);
-            }
-        }
+            private readonly GraphicsPath path;
+            private float x, y, startX, startY, guideX, guideY;
+            private char previous = ' ';
 
-        private static void Turn(ref double x, ref double y, double centerX, double centerY, double cos, double sin)
-        {
-            double awayX = x - centerX, awayY = y - centerY;
-            x = centerX + cos * awayX - sin * awayY;
-            y = centerY + sin * awayX + cos * awayY;
+            public Pen(GraphicsPath path)
+            {
+                this.path = path;
+            }
+
+            /// <summary>Draws a command, or one further set of the numbers of the last one.</summary>
+            public void Draw(char step, bool relative, ref Reader reader)
+            {
+                switch (step)
+                {
+                    case 'M': Move(ref reader, relative); break;
+                    case 'L': Line(ref reader, relative); break;
+                    case 'H': LineTo(Across(reader.Number(), relative), y); break;
+                    case 'V': LineTo(x, Down(reader.Number(), relative)); break;
+                    case 'C': Curve(ref reader, relative); break;
+                    case 'S': Smooth(ref reader, relative); break;
+                    case 'Q':
+                    case 'T': Bend(ref reader, relative, step == 'Q'); break;
+                    case 'A': Arc(ref reader, relative); break;
+                    // Z: the figure is closed, and the one after it starts where it began.
+                    default:
+                        path.CloseFigure();
+                        x = startX;
+                        y = startY;
+                        break;
+                }
+                previous = step;
+            }
+
+            // A place as the outline gives it: from where the pen is, when it is a relative one.
+            private float Across(float place, bool relative)
+            {
+                return relative ? x + place : place;
+            }
+
+            private float Down(float place, bool relative)
+            {
+                return relative ? y + place : place;
+            }
+
+            private void FromHere(bool relative, ref float placeX, ref float placeY)
+            {
+                placeX = Across(placeX, relative);
+                placeY = Down(placeY, relative);
+            }
+
+            private void Move(ref Reader reader, bool relative)
+            {
+                float placeX, placeY;
+                reader.Point(out placeX, out placeY);
+                FromHere(relative, ref placeX, ref placeY);
+                x = startX = placeX;
+                y = startY = placeY;
+                path.StartFigure();
+            }
+
+            private void Line(ref Reader reader, bool relative)
+            {
+                float placeX, placeY;
+                reader.Point(out placeX, out placeY);
+                FromHere(relative, ref placeX, ref placeY);
+                LineTo(placeX, placeY);
+            }
+
+            private void LineTo(float placeX, float placeY)
+            {
+                path.AddLine(x, y, placeX, placeY);
+                x = placeX;
+                y = placeY;
+            }
+
+            // A curve with two guides of its own.
+            private void Curve(ref Reader reader, bool relative)
+            {
+                float leadX, leadY, handX, handY, endX, endY;
+                reader.Point(out leadX, out leadY);
+                reader.Point(out handX, out handY);
+                reader.Point(out endX, out endY);
+                FromHere(relative, ref endX, ref endY);
+                FromHere(relative, ref handX, ref handY);
+                FromHere(relative, ref leadX, ref leadY);
+                path.AddBezier(x, y, leadX, leadY, handX, handY, endX, endY);
+                guideX = handX;
+                guideY = handY;
+                x = endX;
+                y = endY;
+            }
+
+            // A curve whose first guide is the last one, mirrored.
+            private void Smooth(ref Reader reader, bool relative)
+            {
+                float handX, handY, endX, endY;
+                reader.Point(out handX, out handY);
+                reader.Point(out endX, out endY);
+                FromHere(relative, ref endX, ref endY);
+                bool smooth = previous == 'C' || previous == 'S';
+                float leadX = smooth ? 2 * x - guideX : x;
+                float leadY = smooth ? 2 * y - guideY : y;
+                FromHere(relative, ref handX, ref handY);
+                path.AddBezier(x, y, leadX, leadY, handX, handY, endX, endY);
+                guideX = handX;
+                guideY = handY;
+                x = endX;
+                y = endY;
+            }
+
+            // A bend with one guide of its own (Q), or with the last one mirrored (T).
+            private void Bend(ref Reader reader, bool relative, bool own)
+            {
+                float leadX, leadY;
+                if (own) reader.Point(out leadX, out leadY);
+                else
+                {
+                    bool bent = previous == 'Q' || previous == 'T';
+                    leadX = bent ? 2 * x - guideX : x;
+                    leadY = bent ? 2 * y - guideY : y;
+                }
+                float endX, endY;
+                reader.Point(out endX, out endY);
+                FromHere(relative, ref endX, ref endY);
+                FromHere(relative, ref leadX, ref leadY);
+                // A bend with one guide is drawn as a curve with two, a third of the way in.
+                path.AddBezier(x, y, x + (leadX - x) * 2 / 3, y + (leadY - y) * 2 / 3,
+                    endX + (leadX - endX) * 2 / 3, endY + (leadY - endY) * 2 / 3, endX, endY);
+                guideX = leadX;
+                guideY = leadY;
+                x = endX;
+                y = endY;
+            }
+
+            private void Arc(ref Reader reader, bool relative)
+            {
+                var radius = new SizeF(reader.Number(), reader.Number());
+                float turn = reader.Number();
+                bool large = reader.Flag(), clockwise = reader.Flag();
+                float endX, endY;
+                reader.Point(out endX, out endY);
+                FromHere(relative, ref endX, ref endY);
+                Arc(radius, turn, large, clockwise, endX, endY);
+                x = endX;
+                y = endY;
+            }
+
+            // A piece of an ellipse, drawn as curves of a quarter turn at the most. It is worked out
+            // from where it begins and ends the way the SVG specification does.
+            private void Arc(SizeF radius, float turn, bool large, bool clockwise, float toX, float toY)
+            {
+                if (Math.Abs(x - toX) < SamePoint && Math.Abs(y - toY) < SamePoint) return;
+                float radiusX = Math.Abs(radius.Width), radiusY = Math.Abs(radius.Height);
+                // A radius of nothing is a straight line.
+                if (radiusX == 0 || radiusY == 0)
+                {
+                    path.AddLine(x, y, toX, toY);
+                    return;
+                }
+                double angle = turn * Math.PI / 180;
+                double cos = Math.Cos(angle), sin = Math.Sin(angle);
+                // Half the way there, turned to the ellipse's own axes.
+                double halfX = (x - toX) / 2, halfY = (y - toY) / 2;
+                double ownX = cos * halfX + sin * halfY, ownY = -sin * halfX + cos * halfY;
+                double squaredX = radiusX * radiusX, squaredY = radiusY * radiusY;
+                double spread = ownX * ownX / squaredX + ownY * ownY / squaredY;
+                // Too far for the radii: they grow until they reach.
+                if (spread > 1)
+                {
+                    double grow = Math.Sqrt(spread);
+                    radiusX *= (float)grow;
+                    radiusY *= (float)grow;
+                    squaredX = radiusX * radiusX;
+                    squaredY = radiusY * radiusY;
+                }
+                double numerator = squaredX * squaredY - squaredX * ownY * ownY - squaredY * ownX * ownX;
+                double denominator = squaredX * ownY * ownY + squaredY * ownX * ownX;
+                double centerFactor = numerator <= 0 || denominator == 0 ? 0 : Math.Sqrt(numerator / denominator);
+                // The two centers there could be are told apart by the flags.
+                if (large == clockwise) centerFactor = -centerFactor;
+                double centerOwnX = centerFactor * radiusX * ownY / radiusY;
+                double centerOwnY = -centerFactor * radiusY * ownX / radiusX;
+                double centerX = cos * centerOwnX - sin * centerOwnY + (x + toX) / 2;
+                double centerY = sin * centerOwnX + cos * centerOwnY + (y + toY) / 2;
+                double start = Math.Atan2((ownY - centerOwnY) / radiusY, (ownX - centerOwnX) / radiusX);
+                double end = Math.Atan2((-ownY - centerOwnY) / radiusY, (-ownX - centerOwnX) / radiusX);
+                double sweep = end - start;
+                if (!clockwise && sweep > 0) sweep -= 2 * Math.PI;
+                else if (clockwise && sweep < 0) sweep += 2 * Math.PI;
+                int pieces = Math.Max(1, (int)Math.Ceiling(Math.Abs(sweep) / (Math.PI / 2) - 1e-9));
+                double piece = sweep / pieces;
+                // How far a curve's guides leave the ends, for a piece of this turn.
+                double handle = 4.0 / 3.0 * Math.Tan(piece / 4);
+                for (int i = 0; i < pieces; i++)
+                {
+                    double at = start + i * piece, until = at + piece;
+                    double firstX = centerX + radiusX * Math.Cos(at), firstY = centerY + radiusY * Math.Sin(at);
+                    double lastX = centerX + radiusX * Math.Cos(until), lastY = centerY + radiusY * Math.Sin(until);
+                    // The guides run along the ellipse at each end.
+                    double leadX = firstX - radiusX * Math.Sin(at) * handle, leadY = firstY + radiusY * Math.Cos(at) * handle;
+                    double lateX = lastX + radiusX * Math.Sin(until) * handle, lateY = lastY - radiusY * Math.Cos(until) * handle;
+                    // Turned back from the ellipse's own axes.
+                    Turn(ref leadX, ref leadY, centerX, centerY, cos, sin);
+                    Turn(ref lateX, ref lateY, centerX, centerY, cos, sin);
+                    Turn(ref firstX, ref firstY, centerX, centerY, cos, sin);
+                    Turn(ref lastX, ref lastY, centerX, centerY, cos, sin);
+                    path.AddBezier((float)firstX, (float)firstY, (float)leadX, (float)leadY, (float)lateX, (float)lateY, (float)lastX, (float)lastY);
+                }
+            }
+
+            // Turns a point of the ellipse's own axes back to those of the outline.
+            private static void Turn(ref double x, ref double y, double centerX, double centerY, double cos, double sin)
+            {
+                double awayX = x - centerX, awayY = y - centerY;
+                x = centerX + cos * awayX - sin * awayY;
+                y = centerY + sin * awayX + cos * awayY;
+            }
         }
 
         // Goes through the text of an outline: a letter, then the numbers that belong to it.

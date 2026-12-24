@@ -49,7 +49,6 @@ namespace InventoryKamera
         private readonly ContextMenuStrip menu;
         // The shape drawn before the title of the details: that of the line selected in the list.
         private IconKind detailsShape;
-        private string outputDirectory;
         // Top-level groups the reader folded away with the "Show" boxes.
         private readonly HashSet<string> hidden = new HashSet<string>(StringComparer.Ordinal);
         // The scan in memory, as of the end of the last one, and the one on show: that, or a saved one.
@@ -314,11 +313,7 @@ namespace InventoryKamera
         }
 
         /// <summary>Where the exports are written. The scans saved there can be opened here.</summary>
-        public string OutputDirectory
-        {
-            get { return outputDirectory; }
-            set { outputDirectory = value; }
-        }
+        public string OutputDirectory { get; set; }
 
         /// <summary>Shows a copy of the scanned data, or the given note while a scan is running.</summary>
         public void SetSnapshot(ScanSnapshot value)
@@ -364,7 +359,7 @@ namespace InventoryKamera
 
         private void OpenSaved()
         {
-            using (var picker = new SavedScanForm(outputDirectory) { Icon = Icon })
+            using (var picker = new SavedScanForm(OutputDirectory) { Icon = Icon })
             {
                 if (picker.ShowDialog(this) != DialogResult.OK || picker.Snapshot == null) return;
                 ShowSaved(picker.Snapshot);
@@ -421,7 +416,7 @@ namespace InventoryKamera
             bool filtered = filter.HasFilter;
             string note = filtered && snapshot.RecordCount > 0
                 ? "No line matches \"" + filter.Filter + "\"."
-                : snapshot.Note ?? (hidden.Count > 0 && tree.Nodes.Count == 0 ? "Every type is hidden by the Show boxes." : string.Empty);
+                : snapshot.Note ?? HiddenNote();
             // Nothing is in memory yet: the saved scans are the thing to show.
             if (ReferenceEquals(snapshot, live) && snapshot.RecordCount == 0 && snapshot.Note == NothingNote)
                 note = NothingNote + Environment.NewLine + "Open scan… shows a scan that was saved in the output folder.";
@@ -438,6 +433,12 @@ namespace InventoryKamera
             }
             UpdateStatus();
             UpdateDetails();
+        }
+
+        // The note when nothing shows because every type is folded away by the Show boxes.
+        private string HiddenNote()
+        {
+            return hidden.Count > 0 && tree.Nodes.Count == 0 ? "Every type is hidden by the Show boxes." : string.Empty;
         }
 
         private static TreeNode FirstRecord(TreeNodeCollection nodes)

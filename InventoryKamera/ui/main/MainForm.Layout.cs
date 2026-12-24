@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using InventoryKamera.ui;
 using System.Windows.Forms;
 
 namespace InventoryKamera
@@ -35,16 +36,18 @@ namespace InventoryKamera
             }
             StyleContent(ScannerOutput_Panel);
 
-            var split = new SplitContainer
+            // The scanner above the log. Neither is fixed: the divider between them is
+            // dragged, and the log takes its share when the window is resized.
+            var split = new LogSplitter
             {
                 Name = "ScanAndLogsSplit",
                 Dock = DockStyle.Fill,
                 Orientation = Orientation.Horizontal,
-                FixedPanel = FixedPanel.Panel2,
                 Panel2Collapsed = true,
-                SplitterWidth = 6,
+                SplitterWidth = 8,
                 Size = new Size(960, 566),
-                Panel1MinSize = 260,
+                // Small enough that the log can be given most of the window.
+                Panel1MinSize = 170,
                 Panel2MinSize = 130,
                 TabIndex = 1
             };
@@ -129,10 +132,10 @@ namespace InventoryKamera
             if (Math.Abs(layoutScale - 1F) > 0.01F)
             {
                 split.Scale(new SizeF(layoutScale, layoutScale));
-                split.Panel1MinSize = LayoutPixels(260);
+                split.SplitterWidth = LayoutPixels(8);
+                split.Panel1MinSize = LayoutPixels(170);
                 split.Panel2MinSize = LayoutPixels(120);
                 scroll.AutoScrollMinSize = columns.MinimumSize;
-                savedLogPanelHeight = LayoutPixels(220);
                 MinimumSize = new Size(LayoutPixels(900), LayoutPixels(610));
                 ClientSize = new Size(LayoutPixels(960), LayoutPixels(590));
             }

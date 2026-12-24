@@ -544,29 +544,53 @@ namespace InventoryKamera
 			// renamed character (issue #505).
 			name = name.FoldToOcrName();
 
-			var temp = new Dictionary<string, JObject>();
+			return FindClosestInDict(source: name, targets: CharacterNamesAndAliases(), minConfidence: minConfidence);
+		}
 
-			// Real character keys go in first: they always take priority over
-			// custom-name aliases, so a real character on screen is scanned as
-			// itself even when the traveler/wanderer was renamed to the same name
-			// (issues #327/#433).
+		/// <summary>
+		/// The character the scanned name is most like, and how like it is (0-100), for a name
+		/// that matched none. A name unlike any character is one the character data does not
+		/// list; one a character's distance away is that character read wrongly.
+		/// </summary>
+		internal static string NearestCharacterName(string name, out double similarity)
+		{
+			similarity = 0;
+			string folded = (name ?? "").FoldToOcrName();
+			string nearest = "";
+			if (folded.Length == 0) return nearest;
+			foreach (string candidate in CharacterNamesAndAliases().Keys)
+			{
+				double score = StringSimilarity(folded, candidate);
+				if (score > similarity)
+				{
+					similarity = score;
+					nearest = candidate;
+				}
+			}
+			return nearest;
+		}
+
+		// Real character keys go in first: they always take priority over
+		// custom-name aliases, so a real character on screen is scanned as
+		// itself even when the traveler/wanderer was renamed to the same name
+		// (issues #327/#433).
+		// Custom names are extra aliases added collision-proof: an alias that
+		// is already present (a real key or another alias) is skipped instead of
+		// throwing ArgumentException and breaking the scan (#433).
+		private static Dictionary<string, JObject> CharacterNamesAndAliases()
+		{
+			var names = new Dictionary<string, JObject>();
 			foreach (var character in Characters)
-				temp.Add(character.Key, character.Value);
+				names.Add(character.Key, character.Value);
 
-			// Custom names are extra aliases added collision-proof: an alias that
-			// is already present (a real key or another alias) is skipped instead
-			// of throwing ArgumentException and breaking the scan (#433).
 			foreach (var character in Characters.Select(character => character.Value))
 			{
 				if (!character.TryGetValue(CustomNameKey, out var customName)) continue;
 				string alias = ((string)customName)?.FoldToOcrName();
-				if (string.IsNullOrWhiteSpace(alias) || temp.ContainsKey(alias)) continue;
-				temp.Add(alias, character);
+				if (string.IsNullOrWhiteSpace(alias) || names.ContainsKey(alias)) continue;
+				names.Add(alias, character);
 			}
-
-			var n = FindClosestInDict(source: name, targets: temp, minConfidence: minConfidence);
-
-            return n;
+			return names;
 		}
 
 		internal static string FindClosestDevelopmentName(string name, int minConfidence = 90)
@@ -579,6 +603,19 @@ namespace InventoryKamera
 		{
 			string value = FindClosestInDict(source: name, targets: Materials, minConfidence: minConfidence);
 			return !string.IsNullOrWhiteSpace(value) ? value : FindClosestInDict(source: name, targets: Materials, minConfidence: minConfidence);
+		}
+
+		/// <summary>
+		/// The enhancement material a card title names, or an empty string. Sanctifying Essence and
+		/// Unction are not in the material tables, so the title is also matched against the
+		/// enhancement materials themselves.
+		/// </summary>
+		internal static string FindClosestEnhancementMaterial(string name)
+		{
+			if (string.IsNullOrWhiteSpace(name)) return "";
+			string listed = FindClosestMaterialName(name);
+			if (enhancementMaterials.Contains(listed.ToLower())) return listed;
+			return FindClosestInList(name, enhancementMaterials, 90) ?? "";
 		}
 
 		private static string FindClosestInDict(string source, Dictionary<string, string> targets, int minConfidence)

@@ -332,5 +332,29 @@ namespace InventoryKamera.Properties {
                 this["ResultsWindowBounds"] = value;
             }
         }
+        
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("220")]
+        public int LogPanelHeight {
+            get {
+                return ((int)(this["LogPanelHeight"]));
+            }
+            set {
+                this["LogPanelHeight"] = value;
+            }
+        }
+        
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool LogWrapLines {
+            get {
+                return ((bool)(this["LogWrapLines"]));
+            }
+            set {
+                this["LogWrapLines"] = value;
+            }
+        }
     }
 }

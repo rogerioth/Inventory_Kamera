@@ -96,31 +96,59 @@ namespace InventoryKamera.ui
             bool focused = control.Focused && keyboard;
             // The corners are round, as the corners of the filter box are. Outside them is the ground of the bar.
             g.Clear(control.Parent == null ? control.BackColor : control.Parent.BackColor);
+            DrawFace(g, face, pressed, focused, state, control);
+            DrawName(g, control);
+            if (shape == null) return;
+            DrawShape(g, control, shape);
+
+            if (focused)
+                ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(face, -UiScale.Px(4), -UiScale.Px(4)), control.ForeColor,
+                    FaceColor(pressed, state, control));
+        }
+
+        // The face, drawn smooth: a flat fill and the thin frame about it.
+        private static void DrawFace(Graphics g, Rectangle face, bool pressed, bool focused, State state, ButtonBase control)
+        {
+            Color frame;
+            if (focused) frame = FocusColor;
+            else if (state.Hover) frame = HoverFrameColor;
+            else frame = FrameColor;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var way = FilterBox.RoundRect(new Rectangle(0, 0, face.Width - 1, face.Height - 1), UiScale.Px(3)))
             {
-                using (var fill = new SolidBrush(pressed ? PressedColor : state.Hover ? HoverColor : control.BackColor)) g.FillPath(fill, way);
-                using (var pen = new Pen(focused ? FocusColor : state.Hover ? HoverFrameColor : FrameColor)) g.DrawPath(pen, way);
+                using (var fill = new SolidBrush(FaceColor(pressed, state, control))) g.FillPath(fill, way);
+                using (var pen = new Pen(frame)) g.DrawPath(pen, way);
             }
             g.SmoothingMode = SmoothingMode.None;
+        }
 
-            // The name comes after the room kept for the shape, as high as the middle of the control.
+        // The name comes after the room kept for the shape, as high as the middle of the control.
+        private static void DrawName(Graphics g, ButtonBase control)
+        {
             var room = new Rectangle(control.Padding.Left, 0, Math.Max(0, control.Width - control.Padding.Horizontal), control.Height);
             TextRenderer.DrawText(g, control.Text, control.Font, room, control.ForeColor,
                 TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-            if (shape == null) return;
-            // The strokes of the shape are centred on the control as its letters are, and begin
-            // at a set distance from its left edge: the box is moved to where they do, so that
-            // every shape stands the same way, wide or narrow, tall or squat.
+        }
+
+        // The strokes of the shape are centred on the control as its letters are, and begin
+        // at a set distance from its left edge: the box is moved to where they do, so that
+        // every shape stands the same way, wide or narrow, tall or squat.
+        private static void DrawShape(Graphics g, ButtonBase control, Emblem shape)
+        {
             var place = new RectangleF(0, 0, shape.Size, shape.Size);
             RectangleF strokes = Glyph.Ink(shape.Kind, place);
             place.X = (float)Math.Round(UiScale.Px(8) - strokes.Left);
             place.Y = (float)Math.Round((control.Height - strokes.Height) / 2f - strokes.Top);
             Glyph.Draw(g, shape.Kind, place, shape.Color);
+        }
 
-            if (focused)
-                ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(face, -UiScale.Px(4), -UiScale.Px(4)), control.ForeColor,
-                    pressed ? PressedColor : state.Hover ? HoverColor : control.BackColor);
+        // The colour of the face of a command: pressed while it is on or held down, hovered
+        // under the pointer, and at rest otherwise.
+        private static Color FaceColor(bool pressed, State state, ButtonBase control)
+        {
+            if (pressed) return PressedColor;
+            if (state.Hover) return HoverColor;
+            return control.BackColor;
         }
     }
 
@@ -137,7 +165,7 @@ namespace InventoryKamera.ui
 
         public Emblem Shape { get; set; }
 
-        protected override void OnPaint(PaintEventArgs e) => CommandFace.Paint(this, e, Shape, false, state, ShowFocusCues);
+        protected override void OnPaint(PaintEventArgs pevent) => CommandFace.Paint(this, pevent, Shape, false, state, ShowFocusCues);
     }
 
     /// <summary>
@@ -156,7 +184,7 @@ namespace InventoryKamera.ui
 
         public Emblem Shape { get; set; }
 
-        protected override void OnPaint(PaintEventArgs e) => CommandFace.Paint(this, e, Shape, Checked, state, ShowFocusCues);
+        protected override void OnPaint(PaintEventArgs pevent) => CommandFace.Paint(this, pevent, Shape, Checked, state, ShowFocusCues);
 
         protected override void OnCheckedChanged(EventArgs e)
         {

@@ -9,7 +9,9 @@ names into the search box.
 
 1. Run Genshin Impact in English, using a visible 16:9 or 16:10 game window.
 2. Open the Paimon menu and enable **Achievements** in Inventory Kamera's scan
-   items. Disable the other scan items to scan achievements alone.
+   items. Disable the other scan items to scan achievements alone. The option
+   is off again each time Inventory Kamera starts; it is not kept on from an
+   earlier run.
 3. Choose a writable output folder and start the scan. Leave the mouse and
    keyboard alone while the scanner navigates.
 4. Press **Enter** to stop. A stopped or incomplete achievement scan retains its
@@ -57,9 +59,14 @@ the complete status column and a thresholded label crop. Completion still needs
 an explicit recognized status and consistent tier/star evidence; a date alone
 cannot mark an achievement complete. The debug log records the retry's text,
 date, progress and decision, and unresolved status evidence also produces a warning.
-A stamp reading `Compieted` can repair its narrow `l` only with a separately
-validated date and consistent tier/star evidence. Positive unfinished progress
+A stamp whose narrow `l` reads as `i` or `1` (`Compieted`), or whose `m` reads as
+`ni` (`Conipleted`), is repaired only with a separately validated date and
+consistent tier/star evidence. Positive unfinished progress
 still prevents that tier from being exported as complete.
+An achieved achievement whose reward has not been collected shows a red
+**Claim** button instead of the stamp. The button is recognized by its color and
+is that row's status; its tier is exported as complete, as for a readable
+`Claim` label.
 
 Achievement titles are not unique. The resolver considers the category, title,
 description, reward, and numeric goals before assigning a family and tier. A
@@ -72,6 +79,13 @@ completed IDs derived from them.
 Short-title OCR confusion between `0` and `O` is repaired only when strong
 description, reward, and numeric evidence support the same catalog achievement.
 Ambiguous repairs remain unresolved.
+
+The game can also show a title differently from the catalog: `The Path He
+Walked` is listed there as `The Road He Walked`. When no title is near enough,
+the description identifies the achievement instead. It must be at least 90%
+alike to exactly one catalog achievement of the category, with the same reward
+and numbers, and the titles must still be near enough to be the same words. The
+log names the catalog title of such a match.
 
 An ambiguous or unreadable row is retained as unresolved evidence. The scanner
 does not pick an arbitrary achievement merely because its title is similar.
@@ -99,7 +113,9 @@ An incomplete scan's output filenames contain `partial`. This matters when
 importing into a tracker: an incomplete file describes the confirmed results
 captured so far, and its filename/report must be considered before using it to
 replace existing tracker data. A valid scan with zero completed achievements
-exports empty achievement objects rather than inventing entries.
+exports empty achievement objects rather than inventing entries. A scan that is
+stopped or fails before any achievement was confirmed writes no achievement
+export; the log says so instead of warning about an empty partial one.
 
 ## Completeness checks
 
@@ -125,8 +141,7 @@ The debug log includes the qualified stem count and each OCR alternative.
 The scanner chooses an upward or downward search from the visible category order and verifies the
 sidebar's scrollbar when resetting to the top. Selection attempts and recovery
 are bounded; repeated navigation failures stop with partial results instead
-of repeatedly searching the wrong end of the list. A final recovery pass
-retries missed categories. Any category still unverified leaves the result incomplete.
+of repeatedly searching the wrong end of the list. Any category still unverified leaves the result incomplete.
 When a requested label stays unreadable inside the visible range for three
 captures, one three-notch position change is allowed if full tile bounds, an
 exact title prefix and surrounding category order support it. Two recognized
@@ -140,6 +155,33 @@ alone is not enough to prove the bottom was reached: wrong scroll focus, dropped
 input, and an unfinished animation can also produce repeated captures. An
 uncertain end, missing category, stale catalog, unresolved row, cancellation,
 or count mismatch leaves the result incomplete.
+
+## When a category does not read cleanly
+
+A scan is a long series of captures, and a capture is a copy of the screen. One
+frame that is not the achievement list — a window brought in front of the game,
+a notification, a screen the game shows in between — therefore says nothing about
+the categories after it, and it never ends the scan:
+
+- **A capture that is not the list** is saved to `logging/achievements` and read
+  again, up to three captures. Another window in front of the game is the usual
+  reason, so the game window is brought back first; the log names the window that
+  was in front. If the list does not return, only that category is left
+  incomplete and the next category is selected, which verifies the screen again
+  before any input.
+- **A list that stops moving short of its bottom** is asked again in three ways:
+  with the game window refocused and the same wheel step, with a small reverse
+  nudge first, and last in small steps. When none moves it, the category stays
+  incomplete and its last page is saved to `logging/achievements`.
+- **Every incomplete category is tried once more after the others**, from a
+  freshly selected list: one that could not be selected, lost its list, stalled,
+  or gave no complete rows. Only a problem a new list cannot fix, such as a
+  category longer than the page limit, is not retried.
+
+The result is reported the same way as a failed part of the inventory scan: the
+status line reads **Finished with errors**, the message names how many categories
+were not read completely, and **Scan Results** lists them on a flagged **Not read
+completely** line under Achievements. The report keeps each category's reason.
 
 ## Troubleshooting
 
@@ -156,6 +198,12 @@ or count mismatch leaves the result incomplete.
   recognized labels, tile bounds, wheel direction, click coordinates and
   scrollbar positions. Navigation failure messages link saved screenshots in
   `logging/achievements`, even when **Log All Screenshots** is disabled.
+- **A category was not read completely:** the log says which of the three cases
+  above ended it, and `logging/achievements` holds the capture that was not the
+  list (`*_detail_missing.png`) or the page the list stopped on. A window in
+  front of the game is the most common cause: the scanner brings the game back,
+  but a window that stays there, such as one you are working in, ends that
+  category. Leave the game in front for the whole scan.
 - **OCR reads digits or punctuation incorrectly:** use a supported aspect ratio,
   disable HDR, and retain the row screenshot with its raw OCR for diagnosis.
   Descriptions and goal numbers help distinguish tiers with identical titles.
@@ -192,7 +240,8 @@ powershell -ExecutionPolicy Bypass -File .\tests\run-achievement-tests.ps1 `
 
 Use the optional `-CaptureDirectory` flag to replay saved scan captures. This
 checks fixed progress headers, clipped rows, sidebar recognition, and scrollbar
-top and bottom detection without controlling the game:
+top and bottom detection without controlling the game. Every row a scan saved
+as unresolved is then read again where it was on screen and must resolve:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tests\run-achievement-tests.ps1 `
@@ -222,6 +271,11 @@ checks cover the full sidebar IDs and selected tiles at each saved position.
 The default harness also verifies positive Roman-stem evidence, diagonal/blank
 rejection, and bounded local selection retries, including stalled movement,
 lost detail screens and cancellation. These simulations send no game input.
+It also runs whole scans on a game that exists only on paper — frames that carry
+just the scrollbar thumbs the scanner measures — to check that a capture which is
+not the list is read again, that a category which stays unread does not end the
+scan and is retried after the others, and in which order a stalled list is driven
+again.
 
 The screenshot is supplied locally and is not copied into the repository. A
 passing replay validates recognition on that image; it does not establish that

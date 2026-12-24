@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -67,6 +68,9 @@ namespace InventoryKamera
 			internal string LastInspectedIdentity;
 			internal string First;
 			internal int? RosterTotal;
+			// The character this slot holds that the character data does not list, told of
+			// already where its header was read.
+			internal string Unlisted;
 
 			// True when RosterTotal is the best observed count rather than a
 			// wrap-verified cycle, e.g. the counting traversal was interrupted
@@ -137,6 +141,7 @@ namespace InventoryKamera
 		{
 			string identityCheckpoint = null;
 			int viewed = context.Viewed;
+			context.Unlisted = null;
 			try
 			{
 				Character character = ScanCharacterWithRecovery(viewed == 0 ? null : context.First, context.LastInspectedIdentity,
@@ -146,6 +151,14 @@ namespace InventoryKamera
 			}
 			catch (ThreadAbortException) { throw; }
 			catch (CharacterNavigationException) { throw; }
+			catch (UnlistedCharacterException ex)
+			{
+				// Nothing was read wrongly: the slot is skipped by the name the header gave.
+				omittedAfterNavigationFailure = false;
+				currentIdentity = identityCheckpoint;
+				context.Unlisted = ex.DisplayName;
+				return new Character();
+			}
 			catch (Exception ex)
 			{
 				// An unreadable or unknown character must never abort the whole scan.
@@ -192,6 +205,16 @@ namespace InventoryKamera
 
 		private static void RecordScannedCharacter(RosterScanContext context, Character character, string currentIdentity)
 		{
+			if (context.Unlisted != null)
+			{
+				// A character the data does not list is a gap in the data, not a character read
+				// wrongly: it was told of once, and is skipped under the name its header gave.
+				string unlisted = context.Unlisted;
+				context.Unlisted = null;
+				RecordSkippedIdentity(unlisted);
+				Logger.Info("    Skipped character at position {0}: {1} is not in the character data", context.Viewed + 1, unlisted);
+				return;
+			}
 			if (character.IsValid())
 			{
 				if (context.Scanned.Add(character.NameGOOD))
@@ -310,12 +333,14 @@ namespace InventoryKamera
 		{
 			// This is a traversal guard, never a progress denominator or a catalog count.
 			const int maxRosterPositions = 256;
+			// The count ends at the first header it cannot read, so its reads are given their time.
+			Func<string> readCountIdentity = () => ReadRosterIdentity(PatientRosterReadAttempts);
 			int? total;
 			totalIsProvisional = false;
 			int observedCount = 0;
 			int? verified = CountRosterBestEffort(
 				() => SelectAttributesAfterDetails("prepare optional roster count"),
-				ReadRosterIdentity, Navigation.SelectNextCharacter,
+				readCountIdentity, Navigation.SelectNextCharacter,
 				identity => RestoreRosterPosition(identity, ReadRosterIdentity, Navigation.SelectNextCharacter,
 					maxRosterPositions, out _),
 				identity =>
@@ -457,6 +482,7 @@ namespace InventoryKamera
 			{
 				nextCharacter();
 				string name = readName();
+				Logger.Debug("Roster count position {0} reads '{1}'", position, name);
 				if (string.IsNullOrWhiteSpace(name)) return null;
 				if (name == firstName)
 				{
@@ -632,9 +658,15 @@ namespace InventoryKamera
 			for (int position = 0; position < boundedLimit; position++)
 			{
 				string identity = readIdentity();
+				// One line per slot: a target that is not found is explained by what each slot read.
+				Logger.Debug("Roster walk {0}/{1} in search of '{2}' reads '{3}'", position, boundedLimit, expectedIdentity, identity);
 				RosterStepOutcome outcome = StepRosterPosition(identity, expectedIdentity, visited, ref previous, ref stalled);
 				if (outcome == RosterStepOutcome.ReachedTarget) return true;
-				if (outcome == RosterStepOutcome.SearchFailed) return false;
+				if (outcome == RosterStepOutcome.SearchFailed)
+				{
+					Logger.Info("Roster walk for '{0}' stops at position {1} after reading '{2}'", expectedIdentity, position, identity);
+					return false;
+				}
 				selectNext();
 				moves++;
 			}
@@ -661,23 +693,66 @@ namespace InventoryKamera
 			return RosterStepOutcome.Advance;
 		}
 
+		// A header is read this many times, close together, before a walk steps over its slot.
+		private const int QuickRosterReadAttempts = 3;
+		// A count ends at the first header it cannot read, and a plate the game is still drawing
+		// reads as nothing: the count's reads are given more tries, and time after the first.
+		private const int PatientRosterReadAttempts = 7;
+
 		private static string ReadRosterIdentity()
 		{
+			return ReadRosterIdentity(QuickRosterReadAttempts);
+		}
+
+		private static string ReadRosterIdentity(int attempts)
+		{
 			CharacterNavigation.Require(CharacterScreenState.Attributes, "read roster recovery checkpoint");
-			var unknownReads = new Dictionary<string, int>();
-			for (int attempt = 0; attempt < 3; attempt++)
+			string lastText = null;
+			string identity = ReadRosterIdentity(() => ReadHeaderIdentity(out lastText),
+				attempt => Navigation.SystemWait(RosterReadWait(attempt)), attempts);
+			if (identity == null && attempts > QuickRosterReadAttempts)
 			{
+				// Nothing was read: the plate is left behind, as it looked when the read was given up.
+				string evidence = "./logging/characters/roster_unreadable_" + DateTime.UtcNow.ToString("yyyyMMdd_HHmmssfff") + ".png";
 				using (Bitmap header = Navigation.CaptureRegion(CharacterHeaderRegion()))
-				{
-					bool matched = TryReadCharacterHeader(header, out string name, out string element, out string rawName, out _);
-					string identity = CharacterIdentity(name, element, rawName);
-					if (matched && identity != null) return identity;
-					if (identity != null)
-						unknownReads[identity] = unknownReads.TryGetValue(identity, out int count) ? count + 1 : 1;
-				}
-				Navigation.SystemWait(Navigation.Speed.Fast);
+					SaveDiagnosticBitmap(header, evidence);
+				Logger.Debug("Roster header unreadable after {0} attempts; last OCR {1}; evidence {2}", attempts, lastText, Path.GetFullPath(evidence));
 			}
-			return unknownReads.Where(read => read.Value >= 2).Select(read => read.Key).FirstOrDefault();
+			return identity;
+		}
+
+		// The identity of the header as read, named or "unresolved", or null when nothing was made of it.
+		private static string ReadHeaderIdentity(out string text)
+		{
+			using (Bitmap header = Navigation.CaptureRegion(CharacterHeaderRegion()))
+			{
+				TryReadCharacterHeader(header, out string name, out string element, out string rawName, out text);
+				return CharacterIdentity(name, element, rawName);
+			}
+		}
+
+		/// <summary>
+		/// The identity of the header a slot shows, read until one matches. A name the character
+		/// data does not list is taken once it has read the same twice; null when nothing did.
+		/// </summary>
+		internal static string ReadRosterIdentity(Func<string> read, Action<int> wait, int attempts)
+		{
+			var unresolvedReads = new HashSet<string>();
+			for (int attempt = 0; attempt < attempts; attempt++)
+			{
+				string identity = read();
+				if (!string.IsNullOrWhiteSpace(identity) && !identity.StartsWith("unresolved:", StringComparison.Ordinal)) return identity;
+				if (identity != null && !unresolvedReads.Add(identity)) return identity;
+				if (attempt < attempts - 1) wait(attempt);
+			}
+			return null;
+		}
+
+		// The first tries follow one another closely; the later ones give a plate still being drawn its time.
+		private static Navigation.Speed RosterReadWait(int attempt)
+		{
+			if (attempt < 2) return Navigation.Speed.Fast;
+			return attempt < PatientRosterReadAttempts - 2 ? Navigation.Speed.Normal : Navigation.Speed.Slow;
 		}
 
 		private static string CharacterIdentity(string name, string element, string rawName)
@@ -997,23 +1072,46 @@ namespace InventoryKamera
             element = null;
             rawName = null;
             // Ignore only leading decorative/empty slash fields. The meaningful
-            // pre-slash field must end in a whole element line; preceding name
-            // lines are retained, rather than searching arbitrary words for an element.
+            // pre-slash field must end in a line that starts with the element;
+            // preceding name lines are retained, rather than searching arbitrary
+            // words for an element.
             var fields = (text ?? "").Split('/').Select(value => value.Trim()).ToList();
             while (fields.Count > 0 && !Regex.IsMatch(fields[0], @"[\p{L}\p{N}]", RegexOptions.None, RegexTimeouts.RegexTimeout)) fields.RemoveAt(0);
             if (fields.Count != 2) return false;
-            // Long names wrap above and below the element/slash line. Tesseract
-            // therefore emits "Yumemizuki\nAnemo / Mizuki". The element must
-            // occupy the LAST whole pre-slash line; all preceding text remains
-            // part of the name, in its observed order, rather than being dropped.
+            // Long names wrap around the element/slash line. Tesseract therefore
+            // emits "Yumemizuki\nAnemo / Mizuki", or starts the name beside the
+            // element: "Hydro Sangonomiya\n/ Kokomi". The element is read from the
+            // LAST pre-slash line; all other text remains part of the name, in
+            // its observed order, rather than being dropped.
             var beforeSlash = fields[0].Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
                 .Select(value => value.Trim()).Where(value => value.Length > 0).ToList();
             if (beforeSlash.Count == 0) return false;
-            string observedElement = Regex.Replace(beforeSlash[beforeSlash.Count - 1], @"[^\p{L}]", "", RegexOptions.None, RegexTimeouts.RegexTimeout).ToLowerInvariant();
-            if (!GenshinProcesor.Elements.TryGetValue(observedElement, out element)) return false;
-            rawName = (string.Join(" ", beforeSlash.Take(beforeSlash.Count - 1)) + " " + fields[1]).FoldToOcrName();
+            string nameStart;
+            if (!TryReadElementLine(beforeSlash[beforeSlash.Count - 1], out element, out nameStart)) return false;
+            // The name is the lines above, then any words that follow the element on its line.
+            rawName = (string.Join(" ", beforeSlash.Take(beforeSlash.Count - 1).Concat(new[] { nameStart })
+                .Where(part => part.Length > 0)) + " " + fields[1]).FoldToOcrName();
             name = MatchCharacterHeaderName(rawName, element, nameClipped);
             return GenshinProcesor.CharacterMatchesElement(name, element);
+        }
+
+        /// <summary>
+        /// The element of the last line before the slash, and the start of a name that shares that
+        /// line. A name too long for one line begins beside its element ("Hydro Sangonomiya" over
+        /// "/ Kokomi"). Decorations around the element are ignored: the element is the whole line, or
+        /// its first word when more words follow it.
+        /// </summary>
+        private static bool TryReadElementLine(string line, out string element, out string nameStart)
+        {
+            element = null;
+            nameStart = string.Empty;
+            var words = Regex.Matches(line ?? "", @"\p{L}+", RegexOptions.None, RegexTimeouts.RegexTimeout)
+                .Cast<Match>().Select(match => match.Value.ToLowerInvariant()).ToList();
+            if (words.Count == 0) return false;
+            if (GenshinProcesor.Elements.TryGetValue(string.Concat(words), out element)) return true;
+            if (words.Count < 2 || !GenshinProcesor.Elements.TryGetValue(words[0], out element)) return false;
+            nameStart = string.Join(" ", words.Skip(1));
+            return true;
         }
 
         /// <summary>Candidate catalogs shared by the character-header name matching tiers.</summary>
@@ -1267,6 +1365,32 @@ namespace InventoryKamera
 			internal string UnknownElement;
 			internal int UnknownAttempts;
 			internal bool GiveUp;
+			// "Lucy (Cryo)" once the name repeated is one the character data does not list.
+			internal string Unlisted;
+		}
+
+		/// <summary>How a name that matched no character of the data is taken.</summary>
+		internal enum UnresolvedName
+		{
+			/// <summary>A listed character's name read wrongly: the scan failed on it.</summary>
+			Misread,
+			/// <summary>No character of the data is like it: the data does not list it.</summary>
+			Unlisted
+		}
+
+		// One wrong letter in a name of four or more leaves this much of it. A name this much
+		// like a listed character's is that character read wrongly; one less like any is a
+		// character the data does not list, which no rereading can turn into one it does.
+		private const double MisreadSimilarity = 75;
+
+		/// <summary>
+		/// How a name that matched no character of the data is taken, with the character it is
+		/// most like and how like it is (0-100).
+		/// </summary>
+		internal static UnresolvedName ClassifyUnresolvedName(string ocrName, out string nearest, out double similarity)
+		{
+			nearest = GenshinProcesor.NearestCharacterName(ocrName, out similarity);
+			return similarity >= MisreadSimilarity ? UnresolvedName.Misread : UnresolvedName.Unlisted;
 		}
 
 		private static void ScanNameAndElement(ref string name, ref string element, int maxAttempts = 75, bool quiet = false,
@@ -1357,8 +1481,17 @@ namespace InventoryKamera
 				if (!state.Quiet)
 				{
 					string evidence = $"./logging/characters/unknown_{ocrName}.png";
-					Logger.Error("    [FAILURE] Character '{0}' ({1}) could not be matched to the character data. Skipping character. Resolved name '{2}', catalog elements [{3}], header OCR {4}; evidence {5}",
-					ocrName, element, name, string.Join(", ", GenshinProcesor.GetCharactersElements(name)), headerText, Path.GetFullPath(evidence));
+					if (ClassifyUnresolvedName(ocrName, out string nearest, out double similarity) == UnresolvedName.Misread)
+						Logger.Error("    [FAILURE] Character '{0}' ({1}) could not be matched to the character data; it reads like '{2}' ({3:F0}%). Skipping character. Resolved name '{4}', catalog elements [{5}], header OCR {6}; evidence {7}",
+							ocrName, element, nearest, similarity, name, string.Join(", ", GenshinProcesor.GetCharactersElements(name)), headerText, Path.GetFullPath(evidence));
+					else
+					{
+						// A character the data does not list can never be exported, however often it is
+						// read: that is a gap in the data, told of here once, not a failure of the scan.
+						state.Unlisted = char.ToUpperInvariant(ocrName[0]) + ocrName.Substring(1) + " (" + element + ")";
+						Logger.Warn("    Character {0} is not in the character data, so it cannot be exported. Skipping character. Header OCR {1}; evidence {2}",
+							state.Unlisted, headerText, Path.GetFullPath(evidence));
+					}
 					SaveDiagnosticBitmap(header, evidence);
 				}
 				state.GiveUp = true;
@@ -1368,7 +1501,10 @@ namespace InventoryKamera
 		private static HeaderReadOutcome ResolveHeaderReadOutcome(HeaderScanState state, ref string name, ref string element,
 			string headerText, Bitmap header, int attempts)
 		{
-			if (state.GiveUp) return HeaderReadOutcome.Abandoned;
+			// The end of a character the data does not list is told apart from one read wrongly,
+			// so the slot is skipped without a failure.
+			if (state.GiveUp) return state.Unlisted == null ? HeaderReadOutcome.Abandoned
+				: throw new UnlistedCharacterException(state.Unlisted);
 
 			if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(element))
 			{
@@ -1412,21 +1548,14 @@ namespace InventoryKamera
 				string text = GenshinProcesor.AnalyzeText(n).Trim();
 				Logger.Debug("Scanned character level as {0}", text);
 
-				text = Regex.Replace(text, @"(?![0-9/]).", string.Empty, RegexOptions.None, RegexTimeouts.RegexTimeout);
-				Logger.Debug("Filtered scanned text to {0}", text);
-				if (text.Contains("/"))
+				if (TryParseCharacterLevel(text, out int level, out int maxLevel))
 				{
-					var values = text.Split('/');
-                    if (int.TryParse(values[0], out int level) && int.TryParse(values[1], out int maxLevel))
-                    {
-                        maxLevel = (int)Math.Round(maxLevel / 10.0, MidpointRounding.AwayFromZero) * 10;
-                        ascended = 20 <= level && level < maxLevel;
-                        UserInterface.SetCharacter_Level(bm, level, maxLevel);
-                        n.Dispose();
-                        bm.Dispose();
-                        Logger.Debug("Parsed character level as {0}", level);
-                        return level;
-                    }
+					ascended = 20 <= level && level < maxLevel;
+					UserInterface.SetCharacter_Level(bm, level, maxLevel);
+					n.Dispose();
+					bm.Dispose();
+					Logger.Debug("Parsed character level as {0} / {1}", level, maxLevel);
+					return level;
 				}
 				Logger.Debug("Failed to parse character level and ascension from {0} (text), retrying", text);
 
@@ -1438,6 +1567,24 @@ namespace InventoryKamera
 			} while (attempt < 50);
 
 			return -1;
+		}
+
+		/// <summary>
+		/// The "level / maximum" pair of a level plate, read from the text as it was recognized. A
+		/// stray digit elsewhere on the plate ("7€Level 90 / 90 °") then cannot join the level, and a
+		/// pair no character can have, such as a level above its maximum, is not a reading.
+		/// </summary>
+		internal static bool TryParseCharacterLevel(string text, out int level, out int maximum)
+		{
+			level = maximum = 0;
+			Match pair = null;
+			foreach (Match candidate in Regex.Matches(text ?? "", @"(\d{1,3})\s*[^\d\s]{0,2}\s*/\s*(\d{2,3})",
+				RegexOptions.None, RegexTimeouts.RegexTimeout))
+				pair = candidate;
+			if (pair == null) return false;
+			level = int.Parse(pair.Groups[1].Value, CultureInfo.InvariantCulture);
+			maximum = (int)Math.Round(int.Parse(pair.Groups[2].Value, CultureInfo.InvariantCulture) / 10.0, MidpointRounding.AwayFromZero) * 10;
+			return 1 <= level && level <= maximum;
 		}
 
 		private static int ScanConstellations(Character character)
@@ -1608,6 +1755,19 @@ namespace InventoryKamera
 				return false;
 			}
 			return true;
+		}
+	}
+
+	/// <summary>A character the character data does not list: its header read clearly, but there is nothing to scan it against.</summary>
+	internal sealed class UnlistedCharacterException : InvalidOperationException
+	{
+		/// <summary>The name and element the header gave, as a reader knows the character.</summary>
+		public string DisplayName { get; }
+
+		public UnlistedCharacterException(string displayName)
+			: base(displayName + " is not in the character data")
+		{
+			DisplayName = displayName;
 		}
 	}
 }

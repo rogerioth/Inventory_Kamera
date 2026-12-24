@@ -5,6 +5,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Threading;
 using WindowsInput.Native;
 
@@ -48,6 +49,16 @@ namespace InventoryKamera.Tests
             Run("Sidebar scrolling requires positive thumb and ordering evidence", SidebarNavigationEvidence);
             Run("Straight Roman strokes require corroborated category suffixes", GuardedSidebarRomans);
             Run("Local unreadable category retry is bounded and stops safely", LocalCategoryRetry);
+            Run("Only a fresh list gives some category issues a second chance", RetryableIssues);
+            Run("Unread categories are named, including the ones never visited", UnreadCategories);
+            Run("A capture that is not the achievement list is read again", LostListIsRepeated);
+            Run("A category that stays unread does not end the scan", LostListCostsOnlyItsCategory);
+            Run("A stalled list is driven again and its category retried", StalledListIsRetried);
+            Run("Achievements are not left on for the next launch", AchievementChoiceIsNotKept);
+            Run("A title the game shows differently is matched by its description", RetitledAchievement);
+            Run("A Claim button marks its achievement claimable", ClaimButton);
+            Run("A scan stopped before any achievement was confirmed writes no achievement export", NoEmptyAchievementExport);
+            Run("The Completed stamp is read through its OCR slips only beside a validated date", CompletedStampSlips);
 
             if (screenshot != null) Run("Reference screenshot OCR replay", () => ScreenshotReplay(screenshot));
             if (captureDirectory != null) Run("Real capture headers, clipped cards and sidebar replay", () => CaptureReplay(captureDirectory));
@@ -491,6 +502,34 @@ namespace InventoryKamera.Tests
                     }
                 }
             }
+            ReplayUnresolvedRows(directory, catalog);
+        }
+
+        /// <summary>Every row a real scan saved as unresolved goes back where it was read, and must resolve now.</summary>
+        private static void ReplayUnresolvedRows(string directory, AchievementCatalog catalog)
+        {
+            var saved = new DirectoryInfo(directory).GetFiles("*_category*_page*_y*_*.png")
+                .OrderBy(file => file.Name, StringComparer.Ordinal).ToList();
+            foreach (var file in saved)
+            {
+                var name = Regex.Match(file.Name, @"_category(\d+)_page\d+_y(\d+)_");
+                if (!name.Success) continue;
+                var category = catalog.Categories.Single(value => value.Id == int.Parse(name.Groups[1].Value));
+                using (var crop = new Bitmap(file.FullName))
+                using (var frame = new Bitmap(1920, 1080))
+                {
+                    // The evidence is the row's own card (x 739..1819), at its recorded top.
+                    using (var graphics = Graphics.FromImage(frame))
+                        graphics.DrawImageUnscaled(crop, 739, int.Parse(name.Groups[2].Value));
+                    var rows = new AchievementRecognizer(catalog).ReadPage(frame, category, 1);
+                    Check(rows.Count == 1 && rows[0].CompletedIds.Count > 0 && string.IsNullOrEmpty(rows[0].Error),
+                        "A row left unresolved by a real scan must resolve: " + file.Name + ": " +
+                        (rows.Count == 1 ? rows[0].Title + ": " + rows[0].Error : rows.Count + " rows found"));
+                    Console.WriteLine("  REPLAY unresolved {0}: '{1}' -> tier {2}, completed [{3}], claimable={4}", file.Name, rows[0].Title,
+                        rows[0].MatchedId, string.Join(",", rows[0].CompletedIds), rows[0].Claimable);
+                }
+            }
+            Console.WriteLine("  REPLAY {0} saved unresolved row(s) resolve", saved.Count);
         }
 
         private static AchievementCatalog LoadCaptureCatalog(string directory)
@@ -696,7 +735,7 @@ namespace InventoryKamera.Tests
             var target = catalog.Categories.Single(category => category.Id == 45);
             var navigation = new LocalSelectionNavigation();
             var scraper = new AchievementScraper(catalog, navigation,
-                frame => LocalSelectionEntries(catalog, navigation, true), frame => true);
+                new AchievementScanReaders { Sidebar = frame => LocalSelectionEntries(catalog, navigation, true), DetailScreen = frame => true });
             Check(scraper.SelectCategory(target), "A moved sidebar must reacquire and confirm the actual canonical target.");
             Equal(1, navigation.Scrolls.Count, "A category label gets only one local nudge");
             Check(navigation.Scrolls.All(step => Math.Abs(step) == 3), "The local nudge remains small.");
@@ -706,7 +745,7 @@ namespace InventoryKamera.Tests
 
             navigation = new LocalSelectionNavigation();
             scraper = new AchievementScraper(catalog, navigation,
-                frame => LocalSelectionEntries(catalog, navigation, false), frame => true);
+                new AchievementScanReaders { Sidebar = frame => LocalSelectionEntries(catalog, navigation, false), DetailScreen = frame => true });
             Check(!scraper.SelectCategory(target), "A persistent unknown suffix must be deferred after the local retry.");
             Equal(AchievementSelectionFailureKind.LabelUnreadable, scraper.LastSelectionFailureKind,
                 "A suffix OCR miss remains distinct from a navigation failure");
@@ -717,14 +756,14 @@ namespace InventoryKamera.Tests
 
             navigation = new LocalSelectionNavigation { MoveAfterNudge = false };
             scraper = new AchievementScraper(catalog, navigation,
-                frame => LocalSelectionEntries(catalog, navigation, true), frame => true);
+                new AchievementScanReaders { Sidebar = frame => LocalSelectionEntries(catalog, navigation, true), DetailScreen = frame => true });
             Check(!scraper.SelectCategory(target), "A clear reread alone cannot verify that the requested nudge moved the sidebar.");
             Equal(1, navigation.Scrolls.Count, "A nudge with no positive movement remains bounded");
             Equal(0, navigation.ClickCount, "Unverified sidebar movement cannot authorize a click.");
 
             navigation = new LocalSelectionNavigation();
             scraper = new AchievementScraper(catalog, navigation,
-                frame => LocalSelectionEntries(catalog, navigation, false), frame => navigation.Scrolls.Count == 0);
+                new AchievementScanReaders { Sidebar = frame => LocalSelectionEntries(catalog, navigation, false), DetailScreen = frame => navigation.Scrolls.Count == 0 });
             Check(!scraper.SelectCategory(target), "Losing the achievement detail screen must stop local retries.");
             Equal(AchievementSelectionFailureKind.DetailMissing, scraper.LastSelectionFailureKind,
                 "A lost screen is recorded as a navigation failure");
@@ -737,7 +776,7 @@ namespace InventoryKamera.Tests
                 navigation = new LocalSelectionNavigation();
                 navigation.OnWait = () => { if (navigation.Scrolls.Count > 0) cancel.Cancel(); };
                 scraper = new AchievementScraper(catalog, navigation,
-                    frame => LocalSelectionEntries(catalog, navigation, false), frame => true);
+                    new AchievementScanReaders { Sidebar = frame => LocalSelectionEntries(catalog, navigation, false), DetailScreen = frame => true });
                 var cancellationField = typeof(AchievementScraper).GetField("cancellation", BindingFlags.Instance | BindingFlags.NonPublic);
                 Check(cancellationField != null, "The scanner cancellation token was not found.");
                 cancellationField.SetValue(scraper, cancel.Token);
@@ -806,6 +845,374 @@ namespace InventoryKamera.Tests
             public void Click(double x, double y) { ++ClickCount; }
             public void PressKey(VirtualKeyCode key) { Keys.Add(key); }
             public void Wait(int milliseconds) { OnWait?.Invoke(); }
+            public bool Refocus(out string reason) { reason = null; return true; }
+        }
+
+        private static void RetryableIssues()
+        {
+            // Each of these was once the end of a whole scan, or can be read by a fresh attempt at it.
+            foreach (string issue in new[] { AchievementScraper.CategorySelectionIssue, AchievementScraper.ListLostIssue,
+                AchievementScraper.ListStalledIssue, AchievementScraper.NoRowsIssue })
+                Check(AchievementScraper.IsRetryableIssue(issue), "A category with this issue must be retried: " + issue);
+            foreach (string issue in new[] { AchievementScraper.PageLimitIssue, AchievementScraper.LostOverlapIssue,
+                "Game window is unavailable.", "The achievement list could not be reset to its top.", "" })
+                Check(!AchievementScraper.IsRetryableIssue(issue), "This issue must not be retried: " + issue);
+        }
+
+        private static void AchievementChoiceIsNotKept()
+        {
+            // What a run leaves in the settings when Achievements was ticked; it must not carry over.
+            Properties.Settings.Default.ScanAchievements = true;
+            MainForm.ResetAchievementChoice();
+            Check(!Properties.Settings.Default.ScanAchievements,
+                "Achievements must start unchecked although the previous run left it on.");
+        }
+
+        private static void NoEmptyAchievementExport()
+        {
+            // The stop key, pressed seconds into a scan with Achievements ticked: nothing was read yet.
+            int exports = 0;
+            Func<bool> export = () => { exports++; return true; };
+            Check(MainForm.ExportConfirmedAchievements(new AchievementScanResult { Cancelled = true }, export),
+                "A scan that confirmed no achievement has nothing to export, and no failure either");
+            Equal(0, exports, "No empty partial export is written");
+            var partial = new AchievementScanResult { Cancelled = true };
+            partial.Completed.Add(1001, 0);
+            MainForm.ExportConfirmedAchievements(partial, export);
+            Equal(1, exports, "The achievements confirmed before a stop are still exported");
+        }
+
+        private static void CompletedStampSlips()
+        {
+            // How the stamp over "Beware of Angry Dog" read on 2026-12-23, beside its date.
+            const string date = "2022-03-10";
+            const string slipped = "Conipleted Conipleted (T= nN Conipleted NS; 2022-03-10 Conipleted";
+            Check(AchievementRecognizer.HasCompletedStampText("Completed 2022-03-10", null), "A stamp read plainly needs no date.");
+            Check(AchievementRecognizer.HasCompletedStampText("Comp1eted " + date, date), "An l read as 1 is repaired beside a validated date.");
+            Check(AchievementRecognizer.HasCompletedStampText(slipped, date), "An m read as ni is repaired beside a validated date: " + slipped);
+            Check(!AchievementRecognizer.HasCompletedStampText(slipped, null), "and is nothing to go by without one.");
+            Check(!AchievementRecognizer.HasCompletedStampText("Claim 0/3 " + date, date), "No other word of the column is a stamp.");
+        }
+
+        private static void RetitledAchievement()
+        {
+            // The game shows "The Path He Walked"; the catalog lists the same achievement as "The Road He Walked".
+            // The observed text has also lost the "the" that the catalog description carries.
+            const string description = "See the truth through the eyes of the Third Descender.";
+            const string other = "Successfully conduct cultural exchange with the hilichurls in \"Language Exchange.\"";
+            var catalog = AchievementCatalog.FromJson(new JObject {
+                ["0"] = Category("Wonders of the World", 1, Definition(84416, "The Road He Walked", description, 5),
+                    Definition(84501, "...Odomu?", other, 5))
+            }.ToString());
+            var category = catalog.Categories[0];
+            var retitled = AchievementCatalog.Resolve(category, "The Path He Walked", "See the truth through the eyes of Third Descender.", 5);
+            Check(retitled.Success, "A title the game shows differently is matched by its description: " + retitled.Error);
+            Equal(84416, retitled.Tier.Id, "The catalog achievement that carries this description");
+            Check(retitled.Note != null && retitled.Note.Contains("The Road He Walked"), "The match tells how it was made: " + retitled.Note);
+            Check(AchievementCatalog.Resolve(category, "The Road He Walked", description, 5).Note == null,
+                "The catalog's own title is an ordinary match without a note.");
+            Check(!AchievementCatalog.Resolve(category, "The Path He Walked", description, null).Success,
+                "Matching by description requires a known reward.");
+            Check(!AchievementCatalog.Resolve(category, "The Path He Walked", description, 10).Success,
+                "A conflicting reward rejects matching by description.");
+            Check(!AchievementCatalog.Resolve(category, "The Path He Walked", "See the truth through the eyes of another Descender.", 5).Success,
+                "Only a description at least 90% alike to the catalog entry's identifies it.");
+            Check(!AchievementCatalog.Resolve(category, "An Unrelated Title", description, 5).Success,
+                "A description cannot carry a title that is not near the catalog's.");
+            Check(!AchievementCatalog.Resolve(category, "The Path He Walked", "See the truth through the eyes of 3 Descenders.", 5).Success,
+                "The description's numbers must agree exactly.");
+            var shared = AchievementCatalog.FromJson(new JObject {
+                ["0"] = Category("Wonders of the World", 1, Definition(84416, "The Road He Walked", description, 5),
+                    Definition(84417, "The Path He Went", description, 5))
+            }.ToString());
+            var ambiguous = AchievementCatalog.Resolve(shared.Categories[0], "The Path He Walked", description, 5);
+            Check(!ambiguous.Success, "A description shared by two catalog achievements with other titles stays unmatched: " + ambiguous.Error);
+        }
+
+        private static void ClaimButton()
+        {
+            // The state column of the first row (x 1680..1807, top 146); the real button measured
+            // 134 x 47 pixels at x 1677 in the capture that stayed unresolved.
+            var row = new Rectangle(739, 146, 1080, 121);
+            using (var frame = new Bitmap(1920, 1080))
+            {
+                using (var graphics = Graphics.FromImage(frame)) graphics.Clear(Color.FromArgb(238, 231, 216));
+                Check(!AchievementRecognizer.HasClaimButton(frame, row), "An empty state column shows no Claim button");
+                using (var graphics = Graphics.FromImage(frame))
+                {
+                    using (var stamp = new SolidBrush(Color.FromArgb(180, 160, 130))) graphics.FillRectangle(stamp, 1690, 184, 100, 16);
+                }
+                Check(!AchievementRecognizer.HasClaimButton(frame, row), "The tan Completed stamp is not a Claim button");
+                using (var graphics = Graphics.FromImage(frame))
+                {
+                    using (var button = new SolidBrush(Color.FromArgb(184, 90, 73))) graphics.FillRectangle(button, 1677, 184, 134, 47);
+                    using (var label = new SolidBrush(Color.White)) graphics.FillRectangle(label, 1700, 200, 80, 14);
+                }
+                Check(AchievementRecognizer.HasClaimButton(frame, row), "The red Claim button with its white label is recognized");
+            }
+            using (var frame = new Bitmap(1920, 1080))
+            {
+                using (var graphics = Graphics.FromImage(frame))
+                {
+                    using (var red = new SolidBrush(Color.FromArgb(184, 90, 73)))
+                    {
+                        graphics.FillRectangle(red, 1677, 184, 134, 6);
+                        graphics.FillRectangle(red, 1550, 184, 110, 47);
+                    }
+                }
+                Check(!AchievementRecognizer.HasClaimButton(frame, row),
+                    "A thin red line, or red outside the state column, is not a Claim button");
+            }
+        }
+
+        private static void UnreadCategories()
+        {
+            var catalog = AchievementCatalog.FromJson(new JObject
+            {
+                ["10"] = Category("First", 1, Definition(101, "First achievement", "First description.", 5)),
+                ["20"] = Category("Second", 2, Definition(201, "Second achievement", "Second description.", 5)),
+                ["30"] = Category("Third", 3, Definition(301, "Third achievement", "Third description.", 5))
+            }.ToString());
+            var result = new AchievementScanResult();
+            Equal(3, result.FindUnreadCategories(catalog).Count, "Without any coverage every category is unread");
+            result.Categories.Add(new AchievementCategoryScan { CategoryId = 10, ReachedBottom = true });
+            result.Categories.Add(new AchievementCategoryScan { CategoryId = 20, ReachedBottom = true,
+                Issues = { AchievementScraper.ListStalledIssue } });
+            result.Categories.Add(new AchievementCategoryScan { CategoryId = 30 });
+            Sequence(new[] { 20, 30 }, result.FindUnreadCategories(catalog).Select(category => category.Id),
+                "Categories with an issue or without a verified bottom, then the never visited");
+        }
+
+        private static void LostListIsRepeated()
+        {
+            int lost = 0;
+            ScriptedScan scan = RunScriptedScan(game =>
+            {
+                game.EndsAfter = (category, selections) => 84;
+                game.LostFrames = (category, capture) => category == 20 && capture == 4 && lost++ < 1;
+            });
+            AssertReadCompletely(scan, "One capture that is not the list");
+            Equal(1, lost, "One capture is not the list: the page after the first scroll");
+            Equal(1, scan.Game.Refocuses, "A lost capture brings the game window back once");
+            Equal(1, EvidenceCount("*category_20_page_2_detail_missing*"), "The lost capture is saved as evidence");
+            Sequence(scan.Game.ScrollsOf(30), scan.Game.ScrollsOf(20),
+                "The repeated capture neither scrolls nor skips a page");
+        }
+
+        private static void LostListCostsOnlyItsCategory()
+        {
+            int lost = 0;
+            // The second page of the second category stays unreadable: its three captures end that
+            // category. The third is still read, and the retry at the end reads the second from a new list.
+            ScriptedScan scan = RunScriptedScan(game =>
+            {
+                game.EndsAfter = (category, selections) => 84;
+                game.LostFrames = (category, capture) => category == 20 && capture >= 4 && capture < 7
+                    && game.Selections[20] == 1 && lost++ < 3;
+            });
+            Equal(3, lost, "The category gives up after three captures that are not the list");
+            Check(scan.Passes.Any(pass => pass == "20:" + AchievementScraper.ListLostIssue),
+                "The first pass must record the lost list on its category only: " + string.Join(" | ", scan.Passes));
+            AssertReadCompletely(scan, "The retry");
+            Equal(2, scan.Game.Selections[20], "The unread category is selected again after the others");
+            Equal(1, scan.Game.Selections[30], "A category after the lost one is read once, in its turn");
+            Equal(3, EvidenceCount("*category_20_page_2_detail_missing*"), "Every lost capture is saved as evidence");
+            Check(scan.Game.Refocuses >= 1, "The game window is brought back when the list is lost");
+        }
+
+        private static void StalledListIsRetried()
+        {
+            // The second category's list stops short of its bottom on its first visit only.
+            ScriptedScan scan = RunScriptedScan(game =>
+            {
+                game.EndsAfter = (category, selections) => 84;
+                game.StallsAfter = (category, selections) => category == 20 && selections == 1 ? 60 : -1;
+            });
+            Check(scan.Passes.Any(pass => pass == "20:" + AchievementScraper.ListStalledIssue),
+                "A list that stays stalled leaves its category incomplete: " + string.Join(" | ", scan.Passes));
+            AssertReadCompletely(scan, "The retry");
+            // Two reads that did not move end the page; the list is then asked again with the same
+            // step, with a reverse nudge first, and last in small steps.
+            Sequence(new[] { 28, 48, 48, 48, 48, -6, 48, 2, 2, 2 }, scan.Game.FirstVisitScrolls(20),
+                "A stalled list is driven again by step, by a reverse nudge, then in small steps");
+            Equal(3, scan.Game.FirstVisitRefocuses(20), "Every recovery first makes sure the game has the input focus");
+            Equal(2, scan.Game.Selections[20], "The stalled category is read again from a new list");
+            Check(File.Exists(Path.Combine(EvidenceDirectory, "category_20_page_5.png")),
+                "The stalled page is saved as evidence");
+        }
+
+        private static void AssertReadCompletely(ScriptedScan scan, string label)
+        {
+            Equal(3, scan.Result.Categories.Count, label + ": every category is visited");
+            Check(scan.Result.Categories.All(coverage => coverage.ReachedBottom && coverage.Issues.Count == 0),
+                label + ": every category is read to a verified end without an issue: "
+                + string.Join(" | ", scan.Result.Categories.Select(coverage => coverage.CategoryId + ":" + string.Join(";", coverage.Issues))));
+            Equal(18, scan.Result.Completed.Count, label + ": three categories of six rows each are in the export");
+            Equal(0, scan.Result.Issues.Count, label + ": the scan itself reports no issue: " + string.Join(" | ", scan.Result.Issues));
+        }
+
+        private static int EvidenceCount(string pattern)
+        {
+            return Directory.Exists(EvidenceDirectory) ? Directory.GetFiles(EvidenceDirectory, pattern).Length : 0;
+        }
+
+        private const string EvidenceDirectory = "logging/achievements";
+
+        private sealed class ScriptedScan
+        {
+            public readonly ScriptedGame Game;
+            public readonly AchievementScanResult Result = new AchievementScanResult();
+            // One line per finished category pass: "<category>:<issues>", so a first pass can be checked
+            // before a retry replaces it.
+            public readonly List<string> Passes = new List<string>();
+            internal ScriptedScan(ScriptedGame game) { Game = game; }
+        }
+
+        // Runs a whole scan on a game that exists only on paper. Its frames carry a marker the scripted
+        // screen readers look for and the two scrollbar thumbs the scanner measures.
+        private static ScriptedScan RunScriptedScan(Action<ScriptedGame> script)
+        {
+            // The scanner keeps its evidence in a folder relative to the working directory.
+            if (File.Exists("InventoryKamera.sln")) Environment.CurrentDirectory = Path.Combine(Path.GetTempPath(), "InventoryKamera-achievement-tests");
+            if (Directory.Exists(EvidenceDirectory)) Directory.Delete(EvidenceDirectory, true);
+            var catalog = AchievementCatalog.FromJson(new JObject
+            {
+                ["10"] = Category("First", 1, Definition(101, "First achievement", "First description.", 5)),
+                ["20"] = Category("Second", 2, Definition(201, "Second achievement", "Second description.", 5)),
+                ["30"] = Category("Third", 3, Definition(301, "Third achievement", "Third description.", 5))
+            }.ToString());
+            var game = new ScriptedGame(catalog);
+            script(game);
+            var scan = new ScriptedScan(game);
+            var scraper = new AchievementScraper(catalog, game, game.Readers);
+            scraper.Progress += (result, category, page) => scan.Passes.Add(category.Id + ":" + string.Join(";", scan.Result.Categories
+                .Where(coverage => coverage.CategoryId == category.Id).SelectMany(coverage => coverage.Issues)));
+            scraper.Scan(scan.Result, CancellationToken.None);
+            game.CloseVisit();
+            return scan;
+        }
+
+        private sealed class ScriptedGame : IAchievementNavigation
+        {
+            private const int RowPitch = 112, ListTop = 150, TileTop = 300, TilePitch = 103;
+            private readonly AchievementCatalog catalog;
+            private readonly Dictionary<int, List<int[]>> scrollsByVisit = new Dictionary<int, List<int[]>>();
+            private readonly Dictionary<int, List<int>> refocusesByVisit = new Dictionary<int, List<int>>();
+            private readonly List<int> scrolls = new List<int>();
+            private int scrollRequests;
+            private int end = int.MaxValue, stall = -1;
+
+            // Hooks. LostFrames: (category id, captures since the category was selected) says whether this
+            // capture shows the list. EndsAfter and StallsAfter: (category id, how often the category was
+            // selected) give where its list ends and where it stops moving short of that.
+            public Func<int, int, bool> LostFrames;
+            public Func<int, int, int> EndsAfter, StallsAfter;
+            public readonly Dictionary<int, int> Selections = new Dictionary<int, int>();
+            public int Refocuses, Selected = -1, Position;
+            private int visitRefocuses, captures;
+
+            internal ScriptedGame(AchievementCatalog catalog) { this.catalog = catalog; }
+
+            public AchievementScanReaders Readers => new AchievementScanReaders
+            {
+                DetailScreen = frame => frame.GetPixel(0, 0).R == 255,
+                Sidebar = frame => Tiles(),
+                Page = (frame, category, page) => Rows(category.Id),
+                CompletedTotal = frame => 900
+            };
+
+            public IEnumerable<int> ScrollsOf(int category) { return scrollsByVisit[category].SelectMany(scroll => scroll); }
+
+            public IEnumerable<int> FirstVisitScrolls(int category) { return scrollsByVisit[category][0]; }
+
+            public int FirstVisitRefocuses(int category) { return refocusesByVisit[category][0]; }
+
+            public Bitmap Capture()
+            {
+                var frame = new Bitmap(1920, 1080);
+                using (var graphics = Graphics.FromImage(frame))
+                {
+                    captures++;
+                    graphics.Clear(Color.Black);
+                    if (LostFrames != null && LostFrames(Selected, captures)) return frame;
+                    graphics.FillRectangle(Brushes.White, 0, 0, 1, 1);
+                    graphics.FillRectangle(Brushes.White, 674, 176, 5, 60);
+                    int thumb = Position == 0 ? 152 : Position >= end ? 938 : 152 + Position;
+                    graphics.FillRectangle(Brushes.White, 1837, thumb, 3, 24);
+                }
+                return frame;
+            }
+
+            public void Scroll(bool categories, int signedNotches)
+            {
+                Check(!categories, "These scans never scroll the category sidebar.");
+                scrolls.Add(signedNotches);
+                scrollRequests++;
+                Position = Math.Max(0, Position + signedNotches);
+                if (Position > end) Position = end;
+                if (stall >= 0 && Position > stall) Position = stall;
+            }
+
+            public void Click(double x, double y)
+            {
+                RememberVisit();
+                var category = catalog.Categories.OrderBy(item => item.Order).ElementAt(((int)(y * 1080) - TileTop) / TilePitch);
+                Selected = category.Id;
+                int selections;
+                Selections.TryGetValue(Selected, out selections);
+                Selections[Selected] = selections + 1;
+                Position = scrollRequests = captures = 0;
+                end = EndsAfter?.Invoke(Selected, selections + 1) ?? int.MaxValue;
+                stall = StallsAfter?.Invoke(Selected, selections + 1) ?? -1;
+            }
+
+            // Ends the visit of the category that is being left, keeping the scrolls and refocuses it took.
+            private void RememberVisit()
+            {
+                if (Selected >= 0)
+                {
+                    if (!scrollsByVisit.ContainsKey(Selected))
+                    {
+                        scrollsByVisit[Selected] = new List<int[]>();
+                        refocusesByVisit[Selected] = new List<int>();
+                    }
+                    scrollsByVisit[Selected].Add(scrolls.ToArray());
+                    refocusesByVisit[Selected].Add(visitRefocuses);
+                }
+                scrolls.Clear();
+                visitRefocuses = 0;
+            }
+
+            public void CloseVisit() { RememberVisit(); }
+
+            public void PressKey(VirtualKeyCode key) { throw new InvalidOperationException("These scans never need a key."); }
+            public void Wait(int milliseconds) { }
+            public bool Refocus(out string reason) { Refocuses++; visitRefocuses++; reason = null; return true; }
+
+            private List<AchievementObservation> Rows(int categoryId)
+            {
+                var rows = new List<AchievementObservation>();
+                for (int index = 0; index < 6; index++)
+                {
+                    var row = Row(categoryId * 10 + index, "Achievement " + index, "Description " + index, categoryId * 10 + index);
+                    row.Top = ListTop + index * RowPitch - Position * 10;
+                    rows.Add(row);
+                }
+                return rows;
+            }
+
+            private List<AchievementCategoryEntryOnScreen> Tiles()
+            {
+                var tiles = new List<AchievementCategoryEntryOnScreen>();
+                var ordered = catalog.Categories.OrderBy(item => item.Order).ToList();
+                for (int index = 0; index < ordered.Count; index++)
+                    tiles.Add(new AchievementCategoryEntryOnScreen
+                    {
+                        Category = ordered[index], RawText = ordered[index].Name, Selected = ordered[index].Id == Selected,
+                        Bounds = new Rectangle(62, TileTop + TilePitch * index, 595, 87)
+                    });
+                return tiles;
+            }
         }
 
         private static void SidebarNavigationEvidence()
@@ -929,6 +1336,7 @@ namespace InventoryKamera.Tests
             public void Click(double x, double y) { throw new InvalidOperationException("Sidebar reset must not click a category."); }
             public void PressKey(VirtualKeyCode key) { throw new InvalidOperationException("Sidebar reset must not press a key."); }
             public void Wait(int milliseconds) { }
+            public bool Refocus(out string reason) { throw new InvalidOperationException("Sidebar reset must not refocus the game."); }
         }
 
         private static JObject Category(string name, int order, params JToken[] achievements)

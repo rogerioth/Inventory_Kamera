@@ -19,6 +19,12 @@ namespace InventoryKamera
             "It counts what the scanner has looked at, such as weapon cards against the game's inventory total.\n" +
             "Results can keep arriving after the bar is full, because reading the text finishes in the background.";
 
+        private const string LogExpandTip =
+            "Give the log most of the window, to read it at length. The divider keeps the height it gives.";
+
+        private const string LogRestoreTip =
+            "Give the scanner its share of the window back.";
+
         private ToolTip tips;
 
         // One tooltip explains each control on the window. The scan pills are the
@@ -182,14 +188,22 @@ namespace InventoryKamera
             Tip(logFolderButton,
                 "Open the folder with the complete log files.\n" +
                 "Attach it when reporting a problem.");
+            Tip(logExpandButton, LogExpandTip);
+            Tip(logHideButton, "Hide the log. 'Show Logs' above it brings it back, and so does a new error.");
+            Tip(logSplit.Grip,
+                "Drag to give the log or the scanner more room. The log keeps its share when the window is resized.\n" +
+                "Double-click to give the log most of the window, and again to bring the scanner back.\n" +
+                "With the keyboard: the arrow keys move the divider, Home and End go all the way.");
             Tip(logText,
                 "What the scanner is doing, newest line last. Time, message type (INFO, WARN, ERROR) and text;\n" +
                 "warnings are amber and errors red.\n" +
-                "Select text to copy it. Ctrl+mouse wheel changes the text size.");
+                "The wheel scrolls it without a click; Shift and the wheel scroll sideways. Ctrl and the wheel change the text size.\n" +
+                "Select text to copy it, or press Ctrl+A for all of it. Right-click for more: wrap long lines, copy, clear.");
             Tip(logNewLines, "Jump to the newest lines.");
             logContextMenu.Items[0].ToolTipText = "Copy the selected text, or everything shown when nothing is selected.";
             logContextMenu.Items[1].ToolTipText = "Select all the text shown.";
-            logContextMenu.Items[3].ToolTipText = "Clear this view. The log files on disk are kept.";
+            logWrapItem.ToolTipText = "Break lines wider than the view, instead of scrolling sideways to read their ends.";
+            logContextMenu.Items[5].ToolTipText = "Clear this view. The log files on disk are kept.";
 
             // Menu
             Quit_MenuItem.ToolTipText = "Close Inventory Kamera.";

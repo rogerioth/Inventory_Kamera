@@ -14,6 +14,8 @@ namespace InventoryKamera
     {
         private static readonly Color MutedColor = Color.FromArgb(110, 118, 132);
         private static readonly Color TextColor = Color.FromArgb(34, 39, 46);
+        // What is said for a version the program cannot find out.
+        private const string Unknown = "unknown";
 
         private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
 
@@ -36,7 +38,7 @@ namespace InventoryKamera
             ClientSize = new Size(UiScale.Px(580), UiScale.Px(420));
 
             var version = Assembly.GetExecutingAssembly().GetName().Version;
-            string release = version == null ? "unknown" : version.Major + "." + version.Minor + "." + version.Build;
+            string release = version == null ? Unknown : version.Major + "." + version.Minor + "." + version.Build;
             string build = version != null && version.Revision > 0 ? version.Revision.ToString(CultureInfo.InvariantCulture) : "none";
             string gameData = GameDataVersion();
             string runtime = FrameworkVersion();
@@ -176,7 +178,7 @@ namespace InventoryKamera
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        private struct OSVERSIONINFOEXW
+        private struct OsVersionInfoEx
         {
             public int Size;
             public int Major, Minor, Build, Platform;
@@ -186,7 +188,7 @@ namespace InventoryKamera
         }
 
         [DllImport("ntdll.dll", CharSet = CharSet.Unicode)]
-        private static extern int RtlGetVersion(ref OSVERSIONINFOEXW version);
+        private static extern int RtlGetVersion(ref OsVersionInfoEx version);
 
         // Environment.Version of the OS reports 6.2 to a program whose manifest does not
         // name the newer Windows versions. This asks the system itself.
@@ -194,10 +196,10 @@ namespace InventoryKamera
         {
             try
             {
-                var version = new OSVERSIONINFOEXW { Size = Marshal.SizeOf(typeof(OSVERSIONINFOEXW)) };
-                return RtlGetVersion(ref version) == 0 ? version.Major + "." + version.Minor + "." + version.Build : "unknown";
+                var version = new OsVersionInfoEx { Size = Marshal.SizeOf(typeof(OsVersionInfoEx)) };
+                return RtlGetVersion(ref version) == 0 ? version.Major + "." + version.Minor + "." + version.Build : Unknown;
             }
-            catch { return "unknown"; }
+            catch { return Unknown; }
         }
 
         private static string GameDataVersion()
@@ -224,7 +226,7 @@ namespace InventoryKamera
                 if (release >= 460798) return "4.7";
                 return "4.6";
             }
-            catch { return "unknown"; }
+            catch { return Unknown; }
         }
 
         protected override void Dispose(bool disposing)

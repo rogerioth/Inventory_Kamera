@@ -31,6 +31,7 @@ namespace InventoryKamera
 
         private const string UpdateFailedMessage = "Unable to update game data. Please check the log for more details";
         private const string UpdateFailedCaption = "Update failed";
+        private const string KameraUpdateCaption = "Inventory Kamera Update";
 
         private int Delay;
 
@@ -62,6 +63,7 @@ namespace InventoryKamera
             }
 
             InitializeComponent();
+            ResetAchievementChoice();
             InitializeResponsiveLayout();
             InitializeAchievementMenu();
             InitializeTooltips();
@@ -124,7 +126,7 @@ namespace InventoryKamera
         }
 
         // Enter anywhere, or the command in the Scan menu: the same stop either way.
-        private void StopRunningScan()
+        private static void StopRunningScan()
         {
             // Check if scanner is running
             if (scannerThread != null && scannerThread.IsAlive)
@@ -455,13 +457,17 @@ namespace InventoryKamera
                 {
                     data.Achievements.Cancelled = true;
                     data.Achievements.Complete = false;
-                    ExportAchievements(outputDirectory);
+                    ExportConfirmedAchievements(data.Achievements, () => ExportAchievements(outputDirectory));
                 }
                 UserInterface.SetProgramStatus("Scan stopped");
             }
             catch (CharacterNavigationException ex)
             {
-                RecordNavigationFailure(ex, scanAchievements, outputDirectory);
+                RecordNavigationFailure("Character navigation", ex, scanAchievements, outputDirectory);
+            }
+            catch (InventoryNavigationException ex)
+            {
+                RecordNavigationFailure("Inventory navigation", ex, scanAchievements, outputDirectory);
             }
             catch (NotImplementedException ex)
             {
@@ -544,27 +550,62 @@ namespace InventoryKamera
                 good.WriteToJSON(outputDirectory);
             }
             bool exportSucceeded = !scanAchievements || ExportAchievements(outputDirectory);
+            var unreadAchievements = UnreadAchievements(scanAchievements);
             bool scansComplete = (!scanCharacters || data.CharacterScanComplete) &&
-                (!scanAchievements || data.Achievements.Complete);
-            string status;
-            if (!exportSucceeded) status = "Export failed";
-            else if (scanAchievements && data.Achievements.Cancelled) status = "Scan stopped";
-            else if (!scansComplete) status = "Finished (partial)";
-            else status = "Finished";
+                (!scanAchievements || data.Achievements.Complete) && data.ScanFailures.Count == 0;
+            string status = ScanStatus(scanAchievements, exportSucceeded, scansComplete, unreadAchievements.Count);
             UserInterface.SetProgramStatus(status, ok: exportSucceeded && scansComplete);
-            if (good != null && !data.Achievements.Cancelled) OpenOptimizerDialog(good);
+            ReportScanFailures(unreadAchievements);
+            // An export that lacks a part is not offered for upload: it would replace a whole inventory there.
+            if (good != null && !data.Achievements.Cancelled && data.ScanFailures.Count == 0) OpenOptimizerDialog(good);
         }
 
-        private void RecordNavigationFailure(CharacterNavigationException ex, bool scanAchievements, string outputDirectory)
+        // Categories that were not read to their end are missing from the export like a failed part.
+        private static List<AchievementCategory> UnreadAchievements(bool scanAchievements)
+        {
+            return scanAchievements && !data.Achievements.Cancelled && data.AchievementCatalog != null
+                ? data.Achievements.FindUnreadCategories(data.AchievementCatalog) : new List<AchievementCategory>();
+        }
+
+        private static string ScanStatus(bool scanAchievements, bool exportSucceeded, bool scansComplete, int unreadAchievements)
+        {
+            if (!exportSucceeded) return "Export failed";
+            if (scanAchievements && data.Achievements.Cancelled) return "Scan stopped";
+            if (data.ScanFailures.Count > 0 || unreadAchievements > 0) return "Finished with errors";
+            return scansComplete ? "Finished" : "Finished (partial)";
+        }
+
+        // A part that failed is missing from the export. The status line alone is too quiet for that.
+        private static void ReportScanFailures(List<AchievementCategory> unreadAchievements)
+        {
+            if (data.ScanFailures.Count == 0 && unreadAchievements.Count == 0) return;
+            var missing = data.ScanFailures.Select(failure => failure.ToString()).ToList();
+            if (unreadAchievements.Count > 0)
+            {
+                string achievements = "Achievements: " + unreadAchievements.Count + " of "
+                    + data.AchievementCatalog.Categories.Count + " categories were not read completely ("
+                    + data.Achievements.Completed.Count + " of " + (data.Achievements.ExpectedCompleted?.ToString() ?? "?")
+                    + " completed achievements are in the export)";
+                missing.Add(achievements);
+            }
+            Logger.Warn("The scan finished with {0} failed part(s): {1}", missing.Count, string.Join("; ", missing));
+            // Shown from the scanner thread, like the optimizer dialog below, so without an owner.
+            MessageBox.Show("These parts of the scan failed, and their items are missing from the export:\n\n"
+                + string.Join("\n", missing.Select(part => "   -  " + part))
+                + "\n\nThe log has the details.", "Scan finished with errors", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        // A screen that could not be recognized stops the scan: what was scanned is saved, and no further game input is sent.
+        private void RecordNavigationFailure(string navigation, Exception ex, bool scanAchievements, string outputDirectory)
         {
             data?.StopImageProcessorWorkers();
             if (data != null && data.HasInventoryData)
             {
                 new Good(data).WriteToJSON(outputDirectory);
-                Logger.Warn(ex, "Saved partial inventory after character navigation stopped; no further game input was sent");
+                Logger.Warn(ex, "Saved partial inventory after {0} stopped; no further game input was sent", navigation.ToLowerInvariant());
             }
             RecordAchievementFailure(scanAchievements, outputDirectory, ex);
-            UserInterface.AddError("    [FAILURE] Character navigation stopped: " + ex.Message);
+            UserInterface.AddError("    [FAILURE] " + navigation + " stopped: " + ex.Message);
             UserInterface.SetProgramStatus("Scan stopped (navigation)", ok: false);
         }
 
@@ -823,43 +864,13 @@ namespace InventoryKamera
             var client = new GitHubClient(new ProductHeaderValue("Inventory_Kamera"));
             try
             {
-                var latest = await client.Repository.Release.GetLatest("rogerioth", "Inventory_Kamera");
-                if (!Version.TryParse(latest.TagName.TrimStart('v', 'V'), out Version parsedVersion)
-                    || parsedVersion.Build < 0)
-                {
-                    Logger.Warn("Could not check for Kamera updates: release tag '{0}' is not a supported version.", latest.TagName);
-                    if (requested)
-                        MessageBox.Show(this, "GitHub answered with a release that could not be read as a version. Please try again later.",
-                            "Inventory Kamera Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
-                }
-
-                // Release tags describe major.minor.patch; assembly revisions are build metadata.
-                var latestVersion = new Version(parsedVersion.Major, parsedVersion.Minor, parsedVersion.Build);
-                var assemblyVersion = Assembly.GetExecutingAssembly().GetName().Version;
-                var currentVersion = new Version(assemblyVersion.Major, assemblyVersion.Minor, assemblyVersion.Build);
-                if (currentVersion.CompareTo(latestVersion) < 0)
-                {
-                    var message = $"A new version of Inventory Kamera is available.\n\n" +
-                    $"Current Version: {currentVersion}\nLatest Version: {latestVersion}\n\n" +
-                    $"Would you like to download the update?";
-                    var result = MessageBox.Show(this, message, "Inventory Kamera Update", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                    if (result == DialogResult.Yes)
-                    {
-                        Process.Start(new ProcessStartInfo(latest.HtmlUrl) { UseShellExecute = true });
-                    }
-                }
-                else if (requested)
-                {
-                    MessageBox.Show(this, $"You are using the latest version of Inventory Kamera ({currentVersion}).",
-                        "Inventory Kamera Update", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                }
+                await CheckLatestKameraRelease(client, requested);
             }
             catch (NotFoundException exception)
             {
                 Logger.Debug(exception, "No published Kamera release is available yet.");
                 if (requested)
-                    MessageBox.Show(this, "GitHub has no published release to compare with.", "Inventory Kamera Update",
+                    MessageBox.Show(this, "GitHub has no published release to compare with.", KameraUpdateCaption,
                         MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (RateLimitExceededException exception)
@@ -867,14 +878,51 @@ namespace InventoryKamera
                 Logger.Warn(exception, "GitHub rate limit exceeded while checking for Kamera updates. Try again later.");
                 if (requested)
                     MessageBox.Show(this, "GitHub is receiving too many requests right now. Try again in an hour.",
-                        "Inventory Kamera Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        KameraUpdateCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             catch (Exception exception)
             {
                 Logger.Warn(exception, "Could not check for Kamera updates; startup will continue.");
                 if (requested)
                     MessageBox.Show(this, "Could not check for updates:\n" + exception.Message,
-                        "Inventory Kamera Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        KameraUpdateCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        // Compares the running assembly with the latest GitHub release and asks
+        // to download the update when one is found.
+        private async Task CheckLatestKameraRelease(GitHubClient client, bool requested)
+        {
+            var latest = await client.Repository.Release.GetLatest("rogerioth", "Inventory_Kamera");
+            if (!Version.TryParse(latest.TagName.TrimStart('v', 'V'), out Version parsedVersion)
+                || parsedVersion.Build < 0)
+            {
+                Logger.Warn("Could not check for Kamera updates: release tag '{0}' is not a supported version.", latest.TagName);
+                if (requested)
+                    MessageBox.Show(this, "GitHub answered with a release that could not be read as a version. Please try again later.",
+                        KameraUpdateCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            // Release tags describe major.minor.patch; assembly revisions are build metadata.
+            var latestVersion = new Version(parsedVersion.Major, parsedVersion.Minor, parsedVersion.Build);
+            var assemblyVersion = Assembly.GetExecutingAssembly().GetName().Version;
+            var currentVersion = new Version(assemblyVersion.Major, assemblyVersion.Minor, assemblyVersion.Build);
+            if (currentVersion.CompareTo(latestVersion) < 0)
+            {
+                var message = $"A new version of Inventory Kamera is available.\n\n" +
+                $"Current Version: {currentVersion}\nLatest Version: {latestVersion}\n\n" +
+                $"Would you like to download the update?";
+                var result = MessageBox.Show(this, message, KameraUpdateCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (result == DialogResult.Yes)
+                {
+                    Process.Start(new ProcessStartInfo(latest.HtmlUrl) { UseShellExecute = true });
+                }
+            }
+            else if (requested)
+            {
+                MessageBox.Show(this, $"You are using the latest version of Inventory Kamera ({currentVersion}).",
+                    KameraUpdateCaption, MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
 

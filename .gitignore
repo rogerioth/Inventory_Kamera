@@ -59,6 +59,10 @@ Generated\ Files/
 !/tests/run-traveler-tests.ps1
 !/tests/CharacterNavigationTests.cs
 !/tests/run-character-navigation-tests.ps1
+!/tests/InventoryNavigationTests.cs
+!/tests/run-inventory-navigation-tests.ps1
+!/tests/LogPanelTests.cs
+!/tests/run-log-panel-tests.ps1
 !/tests/LookupUpdateTests.cs
 !/tests/run-lookup-update-tests.ps1
 !/tests/harness.ps1

@@ -18,10 +18,10 @@ sequenceDiagram
     participant Inv as Inventory model
     participant F as GOOD JSON file
 
-    User->>UI: Click Scan (Paimon menu open in game)
+    User->>UI: Click Scan (game on the Paimon menu, or in the open world)
     UI->>Nav: Initialize() — find game window, check aspect ratio
     UI->>Scr: start scanner thread
-    Scr->>Nav: open inventory (B) / character screen (C)
+    Scr->>Nav: read the screen, then open the inventory (Escape from the Paimon menu, then B) / character screen (C)
     loop per category (weapons → artifacts → characters → materials)
         Scr->>Nav: page through items, hover/select each one
         Scr->>Q: enqueue cropped screenshots per item
@@ -29,7 +29,7 @@ sequenceDiagram
     Q->>W: dequeue image collections
     W->>GP: OCR + parse + validate against lookup tables
     GP-->>Inv: Weapon / Artifact / Character / Material objects
-    Scr-->>UI: scan complete (or aborted via Enter)
+    Scr-->>UI: scan complete, finished with errors, or stopped
     UI->>Inv: assign equipped gear, add default weapons
     UI->>F: serialize GOOD v2 JSON to export folder
 ```
@@ -58,6 +58,19 @@ category scraper specializes this:
 | `ArtifactScraper` | Inventory → Artifacts | set piece, slot, level, rarity, main stat, substats, location |
 | `CharacterScraper` | Character screen | level, constellation, ascension |
 | `MaterialScraper` | Inventory → character development items | item names and counts |
+
+The inventory parts do not open the inventory blind: `InventoryNavigation` reads the screen
+first (see [development.md](development.md)), closes a verified Paimon menu, presses the
+inventory key from verified gameplay, and proves the page is open by its item count before the
+scraper walks it.
+
+The weapon and artifact walks turn pages by the grid the detection finds. The counter above an
+inventory can name more items than the list shows (2514 against 2466 for one account's
+artifacts), so near the end a scroll may move the grid by less than a page. Each page is therefore
+compared with the one before it. A page that did not move ends the walk. The card the game still
+has selected is the last one captured; it sits in the last column, where the last card of a page
+is clicked, and carries a white frame. When it is seen in a row above the last, that row and the
+rows above it were captured already and are skipped, instead of being read twice into the export.
 
 Scrapers never OCR synchronously — they enqueue an `OCRImageCollection` and move on. This keeps
 navigation running at a steady cadence while recognition happens in parallel.

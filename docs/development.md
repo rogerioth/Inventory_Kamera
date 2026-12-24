@@ -55,13 +55,13 @@ and the first text-map download is tens of megabytes.
 ## Continuous integration
 
 Run `.\tests\run-ci.ps1` from the repository root to rebuild Debug `AnyCPU` and
-`x64` sequentially and run the five default offline harnesses. This builds the
+`x64` sequentially and run the seven default offline harnesses. This builds the
 application project without the installer and sends no input to the game.
 The harness runners share the compile-and-run recipe in
 [`tests/harness.ps1`](../tests/harness.ps1); a runner passes only its own replay
 options. `-BuildProject` builds the application first.
 See [Continuous integration](continuous-integration.md) for service configuration,
-the 33 grouped checks, local-only replays, and Sonar analysis limits.
+the 54 grouped checks, local-only replays, and Sonar analysis limits.
 
 ## Running a scan while debugging
 
@@ -164,21 +164,49 @@ NLog is configured in `Program.ConfigureLogging()`:
 - `logging/InventoryKamera.debug.log` — everything
 - `logging/archives/` — rotated archives (4 kept)
 
-The main window's **Show Logs** checkbox opens a resizable log panel below the
-scanner. Each line shows the time, a message type and the text: warnings carry an
-amber chip and errors a red one. The header counts the lines shown. Filter by
+The main window's **Show Logs** checkbox opens the log panel below the scanner.
+Each line shows the time, a message type and the text: warnings carry an amber
+chip and errors a red one. The header counts the lines shown. Filter by
 Info, Warnings, or Errors, copy the visible messages, or clear the display; a
-right-click menu offers the same actions. Any Error or Fatal message opens the
-panel and selects Errors automatically. Clearing the display or starting a new
-scan leaves the file logs intact. The panel keeps the most recent 2,000 entries
+right-click menu offers the same actions and **Wrap long lines**. Any Error or
+Fatal message opens the panel on the error, from the start of its line, and
+selects Errors automatically. Clearing the display or starting a new scan
+leaves the file logs intact. The panel keeps the most recent 2,000 entries
 (up to 500,000 characters); the files retain the full diagnostics.
 
-**Auto-scroll** follows the newest line only while the last line is in view.
+**The divider** above the panel is a grip. Drag it to give either side more
+room, or move it with the arrow keys once it has the focus: Page Up and Page
+Down take steps of 80 pixels, Home and End go all the way. A double click, the
+**Expand** button, or Enter or Space on the grip gives the log most of the
+window; the same again brings the previous height back. Neither
+panel keeps a fixed size, so a window made larger or smaller gives both their
+share. The height the divider gives the log is kept for the next time the
+panel opens, and hiding it with **Hide** and showing it again keeps the height
+and the reader's place.
+
+**Auto-scroll** follows the newest line only while the view rests on it.
 Scrolling up — wheel, scrollbar or keys, without clicking into the log first —
 pauses following and keeps the reader's place and selection while lines keep
-arriving; a **new lines** button over the log returns to the end, as does
-scrolling back to the bottom. Lines are appended in place instead of redrawing
-the text, so the view does not flicker while a scan logs heavily.
+arriving, and when old lines are cut from a full buffer; a **new lines** button
+over the log returns to the end, as does scrolling back to the bottom. The
+wheel moves the view exactly the lines the system asks for, at once: RichEdit's
+own wheel glides behind the notches and, when they come fast, loses count of
+them. Shift and the wheel scroll sideways, as far as the lines reach. Lines are
+appended in place instead of redrawing the text, so the view does not flicker
+while a scan logs heavily. A log shorter than the view rests on its newest line
+from its first line: a scan clears the log, and the view follows it again as the
+log grows past the bottom of the view.
+
+`ui/main/LogView.cs` asks RichEdit for lines and places by message
+(`EM_GETLINECOUNT`, `EM_POSFROMCHAR`, `EM_GETSCROLLPOS`, `EM_SETSCROLLPOS`),
+none of which walk the text. The WinForms properties for the same facts —
+`Lines`, `TextLength`, `GetPositionFromCharIndex` — do, and on a full buffer
+cost milliseconds per call. Scrolls the log makes itself are not reported as
+the reader's, so the column the reader scrolled sideways to survives them, and
+the caret is kept on a whole line in sight, where RichEdit's own scrolls to the
+caret change nothing. `tests/run-log-panel-tests.ps1` checks all of this on the
+real main window, in a desktop session: it reads no game, sends no input to
+the system and saves no setting.
 
 Scan messages group character and inventory tasks with indented steps and
 `[FAILURE]` details. Equipment OCR workers include item IDs because their
@@ -210,6 +238,10 @@ of missing or ambiguous source data. Optional `-SourceDirectory` replays a saved
 7.3 source dump (65 sets, 309 pieces); `-CaptureDirectory` replays the failed
 artifact-name captures numbered 246–257. The harness builds a temporary lookup
 in memory and leaves the application's cache and saved screenshots unchanged.
+`-PageCaptureDirectory` replays the artifact page frames a scan saved
+(`ArtifactsInventory<N>_8x4 - weight 0.png`) against the rows-captured-already
+rule for a scroll that fell short; `-LastPageSelectedRow` is the row of the card
+still selected on the last page, `-1` for none.
 
 The lookup updater regression harness runs without network access or game input:
 
@@ -262,6 +294,22 @@ replays the saved `unknown_layca.png` header and checks that other unknown Cryo 
 remain unresolved. These checks use the built application without opening it, writing
 lookup caches, or sending game input.
 
+Inventory entry reads the screen before it sends a key. Each inventory part
+(weapons, artifacts, character development items, materials) enters from the
+screen the player left the game on, or from the main menu screen the part before
+it returned to: a verified Paimon menu is closed with Escape, verified gameplay
+needs nothing, and any other screen is left with at most three Escape presses.
+The game window is refocused first. A window Windows will not bring to the
+front, or a screen that stays unrecognized, ends the scan as
+`Scan stopped (navigation)` before the inventory key is sent. The page is proved
+open by reading its item count; while it cannot be read, the page is entered
+again, at most three times. A part that still fails is recorded, shown as a
+flagged `Not scanned` line of its group in Scan Results, ends the scan as
+`Finished with errors`, and its export is not offered for upload.
+`tests/run-inventory-navigation-tests.ps1` traces the entry with fake input;
+`-PaimonScreenshotPath` and `-InventoryScreenshotPath` replay saved frames
+through the real recognizer.
+
 Character navigation verifies the menu, selected page and detail overlays before
 clicking. UI waits retain a minimum duration at fast scan settings, and screen
 transitions allow up to six fresh captures before failing. Entry and missed
@@ -288,11 +336,21 @@ but the Character menu and exact roster checkpoint can be verified, the scanner
 omits that character and continues. Skips are logged with the failed action and
 evidence; the phase and final status remain partial even when the roster wraps.
 Unknown screens and unverified checkpoints cannot authorize skipping or Next.
+A character the character data does not list — its plate reads clearly, but no
+character of the data is like its name — is skipped under the name its plate
+shows and logged once, as a warning: it is a gap in the data, not a failed read,
+and it stays unexported until the character data lists it. A name one letter
+from a listed character's is that character read wrongly, and is still logged as
+a failure that names it.
 The optional roster count runs once. Its reads and final restoration share a
 bounded recovery path: if counting or restoration fails, the scanner discards
 the denominator and verifies the original character checkpoint before continuing
 the actual scan. It does not restart the count. An unreadable initial header
-causes no roster movement; an unverified recovery still stops input.
+causes no roster movement; an unverified recovery still stops input. The
+count's reads of a header are given up to seven tries and about four seconds,
+since a plate the game is still drawing reads as nothing; a header that stays
+unreadable ends the count as before, and is saved under
+`logging/characters/roster_unreadable_*.png`.
 
 Constellation recognition uses the selected sidebar control and repeated ring
 edges, including colored glowing medallions. It does not depend on their titles
@@ -334,6 +392,9 @@ support alone cannot establish an identity or override a different resolved
 character or element.
 Talent panes use isolated control and level crops when broad OCR misses
 colored labels; sparse detail overlays additionally require both detail tabs.
+With the Talents entry uniquely selected in the sidebar, two level labels settle
+the talent list, since no other pane shows one; a level raised by a constellation
+is cyan and is read once more without the white-text threshold.
 An overlay edge with incomplete detail evidence stays unknown, so controls
 visible behind an opening drawer cannot authorize base-pane navigation.
 Achievement Roman-numeral repairs belong only to `AchievementRecognizer`.
@@ -367,6 +428,10 @@ alongside the failure captures; it opens no app and sends no game input.
 tint; every frame must keep its screen identity, directly or through the
 tolerant second pass the controller uses. A capture that already carries a tint
 is reported with the white it was read against.
+`-ScreenCaptureDirectory` replays the frames a scan saved when its tolerant
+second pass confirmed a pane (`…tolerant_detection…_<State>.png`). Each must be
+recognized again, by one capture or by the second pass; the output shows how
+many the first capture settles.
 
 ## Where to make common changes
 

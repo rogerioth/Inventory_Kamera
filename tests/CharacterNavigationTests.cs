@@ -4,8 +4,12 @@ using System.Collections.Concurrent;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using NLog;
+using NLog.Config;
+using NLog.Targets;
 using WindowsInput.Native;
 
 namespace InventoryKamera.Tests
@@ -18,16 +22,16 @@ namespace InventoryKamera.Tests
         private static int Main(string[] args)
         {
             string captures = null, navigationCaptures = null, paneCaptures = null, countCaptures = null, paimon = null,
-                characterOcrCaptures = null, whiteCaptures = null;
+                characterOcrCaptures = null, whiteCaptures = null, screenCaptures = null;
             for (int index = 0; index < args.Length; ++index)
             {
                 if (index + 1 >= args.Length ||
                     (args[index] != "--capture-directory" && args[index] != "--navigation-capture-directory"
                     && args[index] != "--pane-capture-directory" && args[index] != "--count-capture-directory"
                     && args[index] != "--character-ocr-capture-directory" && args[index] != "--paimon-screenshot"
-                    && args[index] != "--white-capture-directory"))
+                    && args[index] != "--white-capture-directory" && args[index] != "--screen-capture-directory"))
                 {
-                    Console.Error.WriteLine("Usage: CharacterNavigationTests.exe [--capture-directory <saved character screenshots>] [--navigation-capture-directory <saved entry failure frames>] [--pane-capture-directory <saved constellation pane and detail frames>] [--count-capture-directory <saved roster-count failure frames>] [--character-ocr-capture-directory <saved header and talent OCR failure frames>] [--paimon-screenshot <saved Paimon image>] [--white-capture-directory <saved character frames>]");
+                    Console.Error.WriteLine("Usage: CharacterNavigationTests.exe [--capture-directory <saved character screenshots>] [--navigation-capture-directory <saved entry failure frames>] [--pane-capture-directory <saved constellation pane and detail frames>] [--count-capture-directory <saved roster-count failure frames>] [--character-ocr-capture-directory <saved header and talent OCR failure frames>] [--paimon-screenshot <saved Paimon image>] [--white-capture-directory <saved character frames>] [--screen-capture-directory <saved frames of confirmed second passes>]");
                     return 2;
                 }
                 if (args[index] == "--capture-directory") captures = args[++index];
@@ -36,6 +40,7 @@ namespace InventoryKamera.Tests
                 else if (args[index] == "--count-capture-directory") countCaptures = args[++index];
                 else if (args[index] == "--character-ocr-capture-directory") characterOcrCaptures = args[++index];
                 else if (args[index] == "--white-capture-directory") whiteCaptures = args[++index];
+                else if (args[index] == "--screen-capture-directory") screenCaptures = args[++index];
                 else paimon = args[++index];
             }
             Run("Detail cleanup cannot Escape from gameplay or a closed panel", DetailCleanup);
@@ -44,11 +49,16 @@ namespace InventoryKamera.Tests
             Run("Initial entry and compatible click retries remain bounded", EntryAndClickTraces);
             Run("Tolerant verification requires a fresh exact-pane quorum without issuing input", TolerantVerification);
             Run("Unknown avatar headers do not erase structural menu evidence", UnknownHeaderEvidence);
+            Run("The talent list is two level labels under the selected Talents entry, or one with Talent Demo", TalentListEvidence);
+            Run("A name that starts beside its element still identifies the character", NameBesideElement);
+            Run("A level plate is read as one plausible level/maximum pair", LevelPlate);
+            Run("A character the data does not list is skipped by its name, and a misread name still fails", UnlistedCharacter);
             Run("Blank full client screenshots cannot authorize gameplay or menu input", BlankFrameEvidence);
             Run("A warm display tint does not hide the constellation pane", DisplayTint);
             Run("UI white comes only from agreeing white text", UiWhiteEvidence);
             Run("The Activate button follows the white of its overlay", ActivateButtonWhite);
             Run("Roster counting rejects a stalled or interrupted traversal", RosterCounting);
+            Run("A roster count gives a header still being drawn its time before its slot is called unreadable", PatientRosterRead);
             Run("Recovery restores the exact character without counting a false wrap", ResumeCheckpoint);
             Run("Failed character details retry within a bound and require a verified checkpoint before omission", FailedCharacterRecovery);
             if (captures != null || paimon != null)
@@ -61,6 +71,8 @@ namespace InventoryKamera.Tests
                 Run("Actual roster-count Attributes frames verify before any roster input", () => CountCaptureReplay(countCaptures));
             if (whiteCaptures != null)
                 Run("Saved character frames keep their identity under a warm display tint", () => WhiteCaptureReplay(whiteCaptures));
+            if (screenCaptures != null)
+                Run("Saved frames that once needed the second pass are recognized again", () => SavedScreenFramesReplay(screenCaptures));
             if (characterOcrCaptures != null)
             {
                 Run("Character header replay retains identity across numeric and achievement OCR", () => CharacterHeaderCaptureReplay(characterOcrCaptures));
@@ -578,6 +590,223 @@ namespace InventoryKamera.Tests
             Check(CharacterScreenRecognizer.HasCharacterSidebar("Weapons\nArtifacts\nConstellation\nTalents"),
                 "Four distinct sidebar labels still establish the menu when the highlighted Attributes label is unreadable.");
             Check(!CharacterScreenRecognizer.HasCharacterSidebar("Shop\nCharacter\nCharacter Archive\nAchievements\nInventory"), "Paimon menu text is not a character sidebar.");
+        }
+
+        private static void TalentListEvidence()
+        {
+            // Level labels belong to the talent list alone: none appeared in the 2,510 Attributes and
+            // Constellation frames of the scan of 2026-12-22. With the Talents entry uniquely selected
+            // they settle the pane, where three readable labels used to be demanded and a constellation-
+            // raised cyan level kept one character (Sucrose) from being scanned.
+            Check(CharacterScreenRecognizer.IsTalentListShowing(2, false), "Two level labels under the selected Talents entry establish the talent list");
+            Check(CharacterScreenRecognizer.IsTalentListShowing(3, false), "Three level labels establish the talent list");
+            Check(CharacterScreenRecognizer.IsTalentListShowing(1, true), "One level label with the Talent Demo control establishes the talent list");
+            Check(!CharacterScreenRecognizer.IsTalentListShowing(1, false), "One level label alone does not establish the talent list");
+            Check(!CharacterScreenRecognizer.IsTalentListShowing(0, true), "The Talent Demo control without a level label does not establish the talent list");
+        }
+
+        /// <summary>
+        /// A frame the scanner saved when its second pass confirmed a pane is named with that verified
+        /// state. Each one is read again: by one capture, or by the second pass that needs two agreeing ones.
+        /// </summary>
+        private static void SavedScreenFramesReplay(string directory)
+        {
+            var saved = Directory.GetFiles(directory, "*.png").Where(path => Path.GetFileName(path).Contains("tolerant_detection"))
+                .Select(path =>
+                {
+                    string name = Path.GetFileNameWithoutExtension(path);
+                    return new { Path = path, State = name.Substring(name.LastIndexOf('_') + 1) };
+                }).Where(frame => Enum.GetNames(typeof(CharacterScreenState)).Contains(frame.State))
+                .OrderBy(frame => frame.Path, StringComparer.Ordinal).ToList();
+            Check(saved.Count > 0, "No saved frames of a confirmed second pass (tolerant_detection..._<State>.png) were found in " + directory);
+            int atOnce = 0;
+            foreach (var frame in saved)
+            {
+                var expected = (CharacterScreenState)Enum.Parse(typeof(CharacterScreenState), frame.State);
+                using (var image = new Bitmap(frame.Path))
+                {
+                    var result = CharacterScreenRecognizer.Read(image);
+                    bool strict = result.State == expected;
+                    if (!strict) result = CharacterScreenRecognizer.ReadTolerant(image, expected, result);
+                    Check(result.State == expected, "A saved " + expected + " frame must be recognized again: " + Path.GetFileName(frame.Path) +
+                        ": " + result.State + "; " + result.Evidence);
+                    if (strict) atOnce++;
+                    Console.WriteLine("  REPLAY {0}: {1}{2}", Path.GetFileName(frame.Path), result.State, strict ? " (one capture)" : " (second pass)");
+                }
+            }
+            Console.WriteLine("  REPLAY {0} saved frames recognized, {1} of them by one capture", saved.Count, atOnce);
+        }
+
+        /// <summary>A name too long for one line starts beside its element and wraps under the slash.</summary>
+        private static void NameBesideElement()
+        {
+            var catalog = new Dictionary<string, JObject>();
+            foreach (string[] entry in new[] {
+                new[] { "SangonomiyaKokomi", "hydro" }, new[] { "YumemizukiMizuki", "anemo" }, new[] { "Kaeya", "cryo" } })
+                catalog[entry[0].ToLowerInvariant()] = new JObject { ["GOOD"] = entry[0], ["Element"] = new JArray(entry[1]) };
+            var previous = GenshinProcesor.Characters;
+            GenshinProcesor.Characters = catalog;
+            try
+            {
+                string name, element, rawName, evidence;
+                // The block OCR of every one of Kokomi's 75 saved plates; the trailing mark varies.
+                foreach (string block in new[] { "hydro sangonomiya\n/ kokomi", "hydro sangonomiya\n/ kokomi -",
+                    "Hydro   Sangonomiya\n/   Kokomi" })
+                {
+                    Check(CharacterScraper.TryResolveCharacterHeader(block, false, out name, out element, out rawName),
+                        "A name that starts beside its element must resolve: " + block);
+                    Equal("SangonomiyaKokomi", name, "The name beside the element keeps its complete canonical identity");
+                    Equal("Hydro", element, "The name beside the element keeps the observed element");
+                }
+                Check(CharacterScraper.TryResolveCharacterHeader("sangonomiya\nhydro / kokomi", false,
+                    out name, out element, out rawName), "A name that wraps above the element line still resolves.");
+                Equal("SangonomiyaKokomi", name, "A name above the element line keeps its complete canonical identity");
+                foreach (string unreadable in new[] { "hydro sangonomiya\n/ nobody", "cryo sangonomiya\n/ kokomi",
+                    "hydro sangonomiya kokomi\n/ future" })
+                    Check(!CharacterScraper.TryResolveCharacterHeader(unreadable, false,
+                        out name, out element, out rawName),
+                        "Text beside the element cannot invent a character or change its element: " + unreadable);
+                // The single-line OCR of the same plates has no separator and no element.
+                Check(CharacterScraper.TryResolveCharacterHeaderReadings("hydro sangonomiya\n/ kokomi", "jiydro saneonomiya", false,
+                    out name, out element, out rawName, out evidence),
+                    "The block reading resolves although the line reading is unreadable: " + evidence);
+                Equal("SangonomiyaKokomi", name, "The block reading supplies the identity");
+                Equal("Hydro", element, "The block reading supplies the element");
+                Check(!CharacterScraper.TryResolveCharacterHeaderReadings("hydro sangonomiya\n/ kokomi", "cryo / sangonomiya kokomi", false,
+                    out name, out element, out rawName, out evidence),
+                    "A line reading with another element is conflicting evidence, not corroboration: " + evidence);
+            }
+            finally { GenshinProcesor.Characters = previous; }
+        }
+
+        /// <summary>
+        /// The slot after Diluc read as nothing six times in under two seconds during the count of
+        /// 2026-12-23, which ended the count there. The main scan read the same plate, "geo / illuga",
+        /// three seconds after Next. A count's read is given that time; a walk's stays quick.
+        /// </summary>
+        private static void PatientRosterRead()
+        {
+            int reads = 0;
+            var waits = new List<int>();
+            Func<string> drawing = () => ++reads < 5 ? null : "Illuga";
+            Equal("Illuga", CharacterScraper.ReadRosterIdentity(drawing, waits.Add, 7), "A plate that shows itself on the fifth read is read");
+            Equal(5, reads, "and read no further");
+            Check(waits.SequenceEqual(new[] { 0, 1, 2, 3 }), "It waits after every read but the last (" + string.Join(", ", waits) + ").");
+
+            reads = 0;
+            waits.Clear();
+            Equal(null, CharacterScraper.ReadRosterIdentity(drawing, waits.Add, 3), "A walk's quick read still gives up after three");
+            Equal(3, reads, "after three reads");
+            Check(waits.SequenceEqual(new[] { 0, 1 }), "and two waits, none after the last read (" + string.Join(", ", waits) + ").");
+
+            reads = 0;
+            Equal("unresolved:cryo:lucy", CharacterScraper.ReadRosterIdentity(() => { reads++; return "unresolved:cryo:lucy"; }, waits.Add, 7),
+                "A name the character data does not list is taken the second time it reads the same");
+            Equal(2, reads, "and the count's time is not spent on more reads of it");
+            reads = 0;
+            Equal(null, CharacterScraper.ReadRosterIdentity(() => new[] { "unresolved:geo:a", "unresolved:geo:b", "unresolved:geo:c" }[reads++], waits.Add, 3),
+                "Unresolved names that never read the same twice settle nothing");
+        }
+
+        /// <summary>
+        /// The two plates the long scan of 2026-12-23 could not export read "Cryo / Lucy" and "Cryo / Roger":
+        /// characters the character data does not list. They cost two ERROR lines each, as if the scan
+        /// had failed, where a gap in the data cannot be scanned any better.
+        /// </summary>
+        private static void UnlistedCharacter()
+        {
+            var catalog = new Dictionary<string, JObject>();
+            foreach (string name in new[] { "Kaeya", "Diluc", "Rosaria" })
+                catalog[name.ToLowerInvariant()] = new JObject { ["GOOD"] = name, ["Element"] = new JArray("cryo", "pyro") };
+            catalog["sangonomiyakokomi"] = new JObject {
+                ["GOOD"] = "SangonomiyaKokomi", ["Element"] = new JArray("hydro"), ["CustomName"] = "Kokomi" };
+            var previous = GenshinProcesor.Characters;
+            GenshinProcesor.Characters = catalog;
+            try
+            {
+                string nearest;
+                double similarity;
+                foreach (string name in new[] { "lucy", "roger" })
+                {
+                    Equal(CharacterScraper.UnresolvedName.Unlisted, CharacterScraper.ClassifyUnresolvedName(name, out nearest, out similarity),
+                        "A name unlike any character in the data is one the data does not list: " + name);
+                    Check(nearest.Length > 0 && similarity < 50,
+                        "Nothing in the data is much like " + name + ": " + nearest + " (" + similarity.ToString("F0") + "%)");
+                }
+                // One wrong letter, at every length from four up, and through a custom name too.
+                foreach (string[] pair in new[] {
+                    new[] { "di1uc", "diluc" }, new[] { "kaya", "kaeya" }, new[] { "rosarla", "rosaria" }, new[] { "kokami", "kokomi" },
+                    new[] { "sangonomiyakokorni", "sangonomiyakokomi" } })
+                {
+                    Equal(CharacterScraper.UnresolvedName.Misread, CharacterScraper.ClassifyUnresolvedName(pair[0], out nearest, out similarity),
+                        "A listed character one wrong letter away was read wrongly: " + pair[0]);
+                    Equal(pair[1], nearest, "The character it reads like is named: " + pair[0]);
+                }
+            }
+            finally { GenshinProcesor.Characters = previous; }
+
+            // The slot is then skipped under the name its header gave: told once, and not as a failure.
+            var capture = new LogCapture();
+            var configuration = new LoggingConfiguration();
+            configuration.AddRule(LogLevel.Trace, LogLevel.Fatal, capture);
+            var before = LogManager.Configuration;
+            Type scraper = typeof(CharacterScraper);
+            object context = Activator.CreateInstance(scraper.GetNestedType("RosterScanContext", BindingFlags.NonPublic));
+            FieldInfo unlisted = context.GetType().GetField("Unlisted", BindingFlags.NonPublic | BindingFlags.Instance);
+            MethodInfo record = scraper.GetMethod("RecordScannedCharacter", BindingFlags.NonPublic | BindingFlags.Static);
+            LogManager.Configuration = configuration;
+            try
+            {
+                CharacterScraper.BeginRosterCoverage();
+                unlisted.SetValue(context, "Lucy (Cryo)");
+                record.Invoke(null, new object[] { context, new Character(), "unresolved:cryo:lucy" });
+                Check(capture.Lines.Any(line => line == "Info|    Skipped character at position 1: Lucy (Cryo) is not in the character data"),
+                    "The slot is accounted for once, as a skip: " + string.Join(" / ", capture.Lines));
+                Check(capture.Lines.All(line => line.StartsWith("Info|")), "No warning or failure is logged for it: " + string.Join(" / ", capture.Lines));
+                Check(CharacterScraper.LastSkippedIdentities.SequenceEqual(new[] { "Lucy (Cryo)" }),
+                    "The partial roster names the character as its header gave it, not as an unresolved read.");
+                // The next slot that is not in the data is reported for what it is.
+                capture.Lines.Clear();
+                record.Invoke(null, new object[] { context, new Character(), "unresolved:cryo:nobody" });
+                Check(capture.Lines.Any(line => line.StartsWith("Error|    [FAILURE] Character at position 1 could not be validated and was skipped")),
+                    "A character read wrongly is still a failure: " + string.Join(" / ", capture.Lines));
+            }
+            finally { LogManager.Configuration = before; }
+        }
+
+        private sealed class LogCapture : Target
+        {
+            internal readonly List<string> Lines = new List<string>();
+
+            protected override void Write(LogEventInfo logEvent)
+            {
+                Lines.Add(logEvent.Level.Name + "|" + logEvent.FormattedMessage);
+            }
+        }
+
+        /// <summary>Level plates as the long scan of 2026-12-22 actually read them.</summary>
+        private static void LevelPlate()
+        {
+            foreach (string plate in new[] { "Level 90 / 90", "Level 90 / 90)", "- Level 90 / 90", "‘ Level 90 / 90",
+                "Tevel 90 / 90", "Level 90 / 90r", "Level 90 / 90] -", "Levdl 90 / 90)", ": Level 90 / 90" })
+                AssertLevel(plate, 90, 90);
+            // A decorative glyph read as a digit before the level; it used to join it (790 / 90).
+            AssertLevel("7€Level 90 / 90 °", 90, 90);
+            AssertLevel("Level 89 / 90 .", 89, 90);
+            AssertLevel("Level 100. / 100", 100, 100);
+            AssertLevel("Level 45 / 50", 45, 50);
+            int level, maximum;
+            foreach (string unreadable in new[] { "Level 790 / 90", "Level 90 / ©", "Level 90 / 9(»", "Level 0 / 90", "", null })
+                Check(!CharacterScraper.TryParseCharacterLevel(unreadable, out level, out maximum),
+                    "An implausible or incomplete level pair is not a reading: " + unreadable);
+        }
+
+        private static void AssertLevel(string plate, int expectedLevel, int expectedMaximum)
+        {
+            int level, maximum;
+            Check(CharacterScraper.TryParseCharacterLevel(plate, out level, out maximum), "A level plate must be read: '" + plate + "'");
+            Equal(expectedLevel, level, "Level read from '" + plate + "'");
+            Equal(expectedMaximum, maximum, "Maximum level read from '" + plate + "'");
         }
 
         private static void BlankFrameEvidence()

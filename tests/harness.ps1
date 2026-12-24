@@ -103,10 +103,25 @@ function Copy-HarnessDependency {
     }
 }
 
+# The .resources the application build compiled its forms' .resx files into, under the
+# object folder that matches the dependency folder. A harness that shows a form needs them:
+# the form takes its icon and images from there.
+function Get-FormResource {
+    param([string]$DependencyDirectory, [string]$ApplicationRoot)
+    $binDirectory = Join-Path $ApplicationRoot 'bin'
+    if (-not $DependencyDirectory.StartsWith($binDirectory + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return
+    }
+    $objectDirectory = Join-Path (Join-Path $ApplicationRoot 'obj') $DependencyDirectory.Substring($binDirectory.Length + 1)
+    if (Test-Path -LiteralPath $objectDirectory) {
+        Get-ChildItem -LiteralPath $objectDirectory -Filter '*.resources' -File | ForEach-Object { $_.FullName }
+    }
+}
+
 # Compiles tests\<Name>.cs, the class InventoryKamera.Tests.<Name>, together with the
 # application sources into <OutputDirectory>\<Name>.exe.
 function Invoke-HarnessCompilation {
-    param([string]$Name, [string]$OutputDirectory, [string]$ProjectPath, [string]$ReferenceDirectory, [string]$DependencyDirectory, [string]$CompilerPath)
+    param([string]$Name, [string]$OutputDirectory, [string]$ProjectPath, [string]$ReferenceDirectory, [string]$DependencyDirectory, [string]$CompilerPath, [string[]]$ResourcePath = @())
     $testExecutable = Join-Path $OutputDirectory ($Name + '.exe')
     $compilerArguments = [System.Collections.Generic.List[string]]::new()
     foreach ($argument in @('/nologo', '/target:exe', '/platform:x64', '/langversion:7.3', '/nostdlib+', '/optimize+', "/main:InventoryKamera.Tests.$Name")) {
@@ -123,6 +138,9 @@ function Invoke-HarnessCompilation {
     }
     foreach ($sourcePath in Get-ProjectSource -ProjectPath $ProjectPath) {
         $compilerArguments.Add('"' + $sourcePath + '"')
+    }
+    foreach ($resource in $ResourcePath) {
+        $compilerArguments.Add('/resource:"' + $resource + '"')
     }
     $compilerArguments.Add('"' + (Join-Path $PSScriptRoot ($Name + '.cs')) + '"')
     $responseFile = Join-Path $OutputDirectory 'compile.rsp'
@@ -142,7 +160,9 @@ function Invoke-TestHarness {
         [string[]]$TestArguments = @(),
         [string]$DependencyDirectory,
         [string]$CompilerPath,
-        [switch]$BuildProject
+        [switch]$BuildProject,
+        # The harness shows one of the application's forms, which needs the resources its build compiled.
+        [switch]$WithFormResources
     )
     $ErrorActionPreference = 'Stop'
     $repositoryRoot = Split-Path -Parent $PSScriptRoot
@@ -166,7 +186,14 @@ function Invoke-TestHarness {
     New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
     $testExecutable = Join-Path $OutputDirectory ($Name + '.exe')
     Copy-HarnessDependency -DependencyDirectory $DependencyDirectory -ApplicationRoot $applicationRoot -OutputDirectory $OutputDirectory -TestExecutable $testExecutable
-    Invoke-HarnessCompilation -Name $Name -OutputDirectory $OutputDirectory -ProjectPath $projectPath -ReferenceDirectory $referenceDirectory -DependencyDirectory $DependencyDirectory -CompilerPath $CompilerPath
+    $resourcePath = @()
+    if ($WithFormResources) {
+        $resourcePath = @(Get-FormResource -DependencyDirectory $DependencyDirectory -ApplicationRoot $applicationRoot)
+        if ($resourcePath.Count -eq 0) {
+            throw "The application's compiled form resources were not found beside $DependencyDirectory. Build the application first."
+        }
+    }
+    Invoke-HarnessCompilation -Name $Name -OutputDirectory $OutputDirectory -ProjectPath $projectPath -ReferenceDirectory $referenceDirectory -DependencyDirectory $DependencyDirectory -CompilerPath $CompilerPath -ResourcePath $resourcePath
 
     # The harness loads its model and DLLs next to its executable.
     Push-Location -LiteralPath $OutputDirectory
